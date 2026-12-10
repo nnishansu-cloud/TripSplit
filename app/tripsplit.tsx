@@ -147,19 +147,19 @@ export default function TripSplit() {
         return;
       }
       if (!trip) return;
-      const download = () => sync('pull', id, share.key);
+      const download = () => sync('pull', id, share.key, { revision: resolution === 'cloud' ? undefined : share.revision, localTrip: trip });
       const result = !share.revision ? await sync('create', id, share.key, { trip }) :
         resolution === 'cloud' || (!share.dirty && resolution !== 'device') ? await download() :
         await sync('push', id, share.key, { trip, revision: resolution === 'device' ? (await download()).revision : share.revision });
-      if (result.trip) validateTrip(result.trip);
+      const downloaded = result.trip ? validateTrip(result.trip) : undefined;
       update(latest => {
         if (latest.shared[id]?.key !== share.key || latest.shared[id]?.deleted) return latest;
         const changed = latest.trips.find(item => item.id === id) !== trip;
         // A concurrent local edit must keep its original revision when a remote pull reveals a conflict.
-        if (changed && result.trip && share.revision && result.revision !== share.revision) return latest;
+        if (changed && downloaded && share.revision && result.revision !== share.revision) return latest;
         return {
           ...latest,
-          trips: !changed && result.trip ? latest.trips.map(item => item.id === id ? result.trip : item) : latest.trips,
+          trips: !changed && downloaded ? latest.trips.map(item => item.id === id ? downloaded : item) : latest.trips,
           shared: { ...latest.shared, [id]: { ...share, revision: result.revision, dirty: changed } }
         };
       });

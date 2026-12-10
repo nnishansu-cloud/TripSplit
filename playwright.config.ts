@@ -5,8 +5,10 @@ export default defineConfig({
   testMatch: '**/*.spec.ts',
   timeout: 30000,
   use: {
-    ...devices['Pixel 7'],
+    ...devices[process.env.TRIPSPLIT_IPHONE ? 'iPhone 13' : 'Pixel 7'],
+    browserName: 'chromium',
     baseURL: process.env.PLAYWRIGHT_BASE_URL ?? 'http://127.0.0.1:3000',
+    proxy: process.env.PLAYWRIGHT_PROXY ? { server: process.env.PLAYWRIGHT_PROXY } : undefined,
     launchOptions: process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}
   },
   webServer: process.env.PLAYWRIGHT_BASE_URL ? undefined : {

@@ -34,3 +34,25 @@ test('restoring trips preserves local edits, access removals and packing data', 
   assert.equal(merged.shared[other.id].key, share.key);
   assert.throws(() => validateBackup({ ...snapshot, trips: [trip, trip] }));
 });
+
+test('incremental backups round-trip 320 expenses and receipts without duplicating images', async () => {
+  const { assembleBackup, splitBackup } = await import('../lib/backup-client.ts');
+  const trip = demoTrip();
+  const receipt = 'data:image/jpeg;base64,' + 'A'.repeat(80_000);
+  trip.expenses = Array.from({ length: 320 }, (_, i) => ({
+    ...trip.expenses[0], id: crypto.randomUUID(), title: 'Expense ' + i, receipt
+  }));
+  const original = { ...emptyWorkspace, selected: trip.id, trips: [trip] };
+  assert.ok(JSON.stringify(original).length > 24_000_000);
+  const { refs, objects } = await splitBackup(original);
+  assert.equal(refs.length, 642);
+  assert.equal(objects.size, 323);
+  const changed = structuredClone(original);
+  changed.trips[0].expenses[0].title = 'Corrected title';
+  const next = await splitBackup(changed);
+  assert.equal([...next.objects.keys()].filter(digest => !objects.has(digest)).length, 1);
+  assert.deepEqual(assembleBackup(new Map(refs.map(ref => [ref.key, objects.get(ref.digest)!]))), original);
+  const missing = new Map(refs.map(ref => [ref.key, objects.get(ref.digest)!]));
+  missing.delete('settings');
+  assert.throws(() => assembleBackup(missing));
+});

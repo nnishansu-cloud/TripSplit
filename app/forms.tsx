@@ -122,7 +122,7 @@ export function ExpenseForm({ trip, expense, save, close, remove }: {
         <label><input type="checkbox" checked={selected.includes(p.id)} onChange={event => setSelected(event.target.checked ? [...selected, p.id] : selected.filter(id => id !== p.id))}/>{p.name}</label>
         {mode !== 'Equal' && selected.includes(p.id) && <input aria-label={p.name + ' share'} inputMode="decimal" value={fieldValues[p.id] ?? ''} onChange={event => setFieldValues({ ...fieldValues, [p.id]: event.target.value })} placeholder={mode === 'Percentage' ? '%' : currency}/>}
       </div>)}</fieldset>}
-    <Field label="Receipt image (optional, compressed on device)"><input name="receipt" type="file" accept="image/jpeg,image/png,image/webp"/></Field>
+    <Field label="Receipt image (optional, compressed on device)"><input name="receipt" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif"/></Field>
     {receipt && <div className="split-row"><a className="text-link" href={receipt} download="receipt">Download receipt</a><button type="button" className="text-link" onClick={() => setReceipt(undefined)}>Remove receipt</button></div>}
   </Form>;
 }

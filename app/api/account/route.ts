@@ -6,6 +6,7 @@ import {
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simplewebauthn/server';
 import { z } from 'zod';
 import { decodeBytes, encodeBytes, hashToken, openBackup, randomToken, sealBackup } from '../../../lib/account-crypto';
+import { backupActions, recordBackup } from '../../../lib/backup-server';
 import { BACKUP_LIMIT, validateBackup } from '../../../lib/backup';
 
 const HANDLE = /^[a-z0-9][a-z0-9_-]{2,31}$/;
@@ -14,6 +15,7 @@ const profileName = z.string().trim().min(1).max(80);
 const sessionAge = 30 * 86400;
 const challengeAge = 300;
 const schema = z.discriminatedUnion('action', [
+  ...backupActions,
   z.object({ action: z.enum(['me', 'logout', 'login-options', 'add-options', 'rotate-recovery']) }),
   z.object({ action: z.literal('register-options'), handle: z.string().trim().toLowerCase().regex(HANDLE), name: profileName }),
   z.object({ action: z.literal('recover-options'), code: z.string().trim().toLowerCase().regex(TOKEN) }),
@@ -54,7 +56,7 @@ async function input(request: Request) {
     const chunk = await reader.read();
     if (chunk.done) break;
     length += chunk.value.length;
-    if (length > BACKUP_LIMIT + 1024) {
+    if (length > 2_000_000) {
       await reader.cancel();
       throw new Error();
     }
@@ -251,6 +253,10 @@ export async function POST(request: Request) {
     }
     const backupKey = env.TRIPSPLIT_BACKUP_KEY;
     if (!backupKey) return fail('Account backup is not configured.', 503);
+    if (body.action === 'records-head' || body.action === 'records-version' || body.action === 'records-need' ||
+        body.action === 'records-get' || body.action === 'records-put' || body.action === 'records-commit') {
+      return await recordBackup(db, backupKey, account.id, body, reply, fail);
+    }
     if (body.action === 'backup-get' && 'accountId' in body) {
       if (body.accountId !== account.id) return fail('The active account changed. Reopen your account before restoring.', 403);
       const row = await db.prepare('SELECT revision,updated,ciphertext FROM account_backups WHERE account_id=?').bind(account.id)
@@ -261,6 +267,9 @@ export async function POST(request: Request) {
     }
     if (body.action === 'backup-put' && 'workspace' in body) {
       if (body.accountId !== account.id) return fail('The active account changed. Sign in again before saving.', 403);
+      if (await db.prepare('SELECT 1 FROM backup_versions WHERE account_id=? LIMIT 1').bind(account.id).first()) {
+        return fail('Update your app to save record-based backups.', 409);
+      }
       let workspace;
       try { workspace = validateBackup(body.workspace); }
       catch { return fail('The backup contains invalid records.'); }
@@ -269,9 +278,9 @@ export async function POST(request: Request) {
       const revision = body.revision + 1;
       const ciphertext = await sealBackup(backupKey, account.id, revision, document);
       const result = body.revision === 0
-        ? await db.prepare('INSERT OR IGNORE INTO account_backups VALUES (?, 1, ?, ?)').bind(account.id, now, ciphertext).run()
-        : await db.prepare('UPDATE account_backups SET revision=?,updated=?,ciphertext=? WHERE account_id=? AND revision=?')
-          .bind(revision, now, ciphertext, account.id, body.revision).run();
+        ? await db.prepare('INSERT OR IGNORE INTO account_backups SELECT ?, 1, ?, ? WHERE NOT EXISTS (SELECT 1 FROM backup_versions WHERE account_id=?)').bind(account.id, now, ciphertext, account.id).run()
+        : await db.prepare('UPDATE account_backups SET revision=?,updated=?,ciphertext=? WHERE account_id=? AND revision=? AND NOT EXISTS (SELECT 1 FROM backup_versions WHERE account_id=?)')
+          .bind(revision, now, ciphertext, account.id, body.revision, account.id).run();
       if (!result.meta.changes) return fail('Another device saved a newer backup. Review and restore it first.', 409);
       return reply({ revision, updated: now });
     }

@@ -2,16 +2,23 @@ import { getCloudflareContext } from '@opennextjs/cloudflare';
 import type { D1Database } from '@cloudflare/workers-types';
 import { z } from 'zod';
 import { validateTrip } from '../../../lib/model';
+import { cleanupObjects, loadObject, saveObject, TRIP_STORAGE } from '../../../lib/object-storage';
+import { validReceipt } from '../../../lib/receipt-data';
+import { digestSchema } from '../../../lib/backup-records';
 
 const schema = z.object({
   id: z.string().uuid(),
   key: z.string().regex(/^[a-f0-9]{64}$/),
-  action: z.enum(['create', 'pull', 'push', 'delete', 'invite', 'join', 'revoke', 'invite-list', 'invite-revoke']),
+  action: z.enum(['create', 'pull', 'push', 'delete', 'invite', 'join', 'revoke', 'invite-list', 'invite-revoke', 'receipt-reserve', 'receipt-put', 'receipt-get', 'receipt-need']),
   revision: z.number().int().positive().optional(),
   token: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   label: z.string().trim().max(80).optional(),
   expiresIn: z.union([z.literal(1), z.literal(24), z.literal(72)]).optional(),
   inviteId: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  receiptRefs: z.array(z.object({ expense: z.string().uuid(), digest: digestSchema })).max(500).optional(),
+  data: z.string().max(340_000).optional(),
+  digest: digestSchema.optional(),
+  digests: z.array(digestSchema).max(300).optional(),
   trip: z.unknown().optional()
 });
 const reply = (data: unknown, status = 200) => Response.json(data, {
@@ -22,7 +29,7 @@ async function hash(token: string) {
   const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
   return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
 }
-type Row = { owner_hash: string; document: string; revision: number };
+type Row = { owner_hash: string; document: string; revision: number; receipts: string };
 
 export async function POST(request: Request) {
   if (request.headers.get('sec-fetch-site') === 'cross-site') return fail('Cross-site requests are blocked.', 403);
@@ -48,40 +55,110 @@ export async function POST(request: Request) {
     return fail('Invalid sync request.', 400);
   }
   let db: D1Database;
+  let secret: string | undefined;
   try {
     const context = await getCloudflareContext({ async: true });
-    db = (context.env as { DB?: D1Database }).DB as D1Database;
+    const env = context.env as { DB?: D1Database; TRIPSPLIT_BACKUP_KEY?: string };
+    db = env.DB as D1Database;
+    secret = env.TRIPSPLIT_BACKUP_KEY;
     if (!db) throw new Error('Missing binding');
   } catch {
     return fail('Cloud sync requires a configured Cloudflare D1 binding.', 503);
   }
   const { id, key, action, revision, token } = parsed;
   const keyHash = await hash(key);
-  const find = () => db.prepare('SELECT owner_hash, document, revision FROM trips WHERE id = ?').bind(id).first<Row>();
+  const scopeFor = (ownerHash: string) => 'trip:' + id + ':' + ownerHash;
+  const find = () => db.prepare(`SELECT owner_hash,document,revision,
+      (SELECT json_group_array(json_object('expense',expense_id,'digest',digest)) FROM trip_receipts WHERE trip_id=trips.id) AS receipts
+      FROM trips WHERE id=?`).bind(id).first<Row>();
+  const tripReply = (row: Row) => reply({ trip: JSON.parse(row.document), revision: row.revision, receiptRefs: JSON.parse(row.receipts) });
+  const refs = parsed.receiptRefs ? JSON.stringify(parsed.receiptRefs.map(r => [r.expense,r.digest])) : undefined;
+  const available = `NOT EXISTS (
+    SELECT 1 FROM json_each(?) r WHERE NOT EXISTS (
+      SELECT 1 FROM stored_objects WHERE scope=? AND digest=json_extract(r.value,'$[1]')))`;
+  const mutation = crypto.randomUUID();
+  const mark = () => db.prepare('INSERT OR REPLACE INTO trip_receipt_mutations SELECT ?,? WHERE changes()>0').bind(id, mutation);
+  const retirement = () => db.prepare(`DELETE FROM trip_receipts WHERE trip_id=?
+    AND NOT EXISTS (SELECT 1 FROM json_each(?) WHERE json_extract(value,'$[0]')=expense_id AND json_extract(value,'$[1]')=digest)
+    AND EXISTS (SELECT 1 FROM trip_receipt_mutations WHERE trip_id=? AND mutation=?)`).bind(id, refs ?? '[]', id, mutation);
+  const link = () => db.prepare(`INSERT OR IGNORE INTO trip_receipts
+    SELECT ?,json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?)
+    WHERE EXISTS (SELECT 1 FROM trip_receipt_mutations WHERE trip_id=? AND mutation=?)`).bind(id, refs ?? '[]', id, mutation);
+  const clear = () => db.prepare('DELETE FROM trip_receipt_mutations WHERE trip_id=? AND mutation=?').bind(id, mutation);
   let document: string | undefined;
   if (action === 'create' || action === 'push') {
     try {
       const trip = validateTrip(parsed.trip);
       if (trip.id !== id) return fail('Trip ID mismatch.', 400);
+      if (parsed.receiptRefs) {
+        const expenses = new Set(trip.expenses.map(expense => expense.id));
+        if (new Set(parsed.receiptRefs.map(r => r.expense)).size !== parsed.receiptRefs.length ||
+            parsed.receiptRefs.some(r => !expenses.has(r.expense))) return fail('Invalid receipt references.', 400);
+      }
       document = JSON.stringify(trip);
     } catch (error) {
       return fail((error as Error).message, 400);
     }
   }
   try {
-    if (action === 'create') {
-      await db.prepare('INSERT OR IGNORE INTO trips (id, owner_hash, document) VALUES (?, ?, ?)').bind(id, keyHash, document).run();
+    let row = await find();
+    const scope = scopeFor(row?.owner_hash ?? keyHash);
+    const member = async () => Boolean(await db.prepare('SELECT 1 FROM members WHERE trip_id=? AND key_hash=?').bind(id, keyHash).first());
+    const canAccess = async () => !!row && (row.owner_hash === keyHash || await member());
+    if (action === 'receipt-reserve') {
+      if (row) return row.owner_hash === keyHash ? reply({}) : fail('Trip unavailable.', 404);
+      const now = Date.now();
+      await db.batch([
+        db.prepare('DELETE FROM trip_uploads WHERE expires<?').bind(now),
+        db.prepare('INSERT OR IGNORE INTO trip_uploads VALUES (?, ?, ?)').bind(id, keyHash, now + 3600000)
+      ]);
+      const lease = await db.prepare('SELECT owner_hash FROM trip_uploads WHERE trip_id=?').bind(id).first<string>('owner_hash');
+      return lease === keyHash ? reply({}) : fail('Trip unavailable.', 404);
     }
-    const row = await find();
+    if (action === 'receipt-need' || action === 'receipt-put' || action === 'receipt-get') {
+      const lease = !row && action !== 'receipt-get' && await db.prepare('SELECT 1 FROM trip_uploads WHERE trip_id=? AND owner_hash=? AND expires>?')
+        .bind(id,keyHash,Date.now()).first();
+      if (!lease && !await canAccess()) return fail('Trip unavailable or access revoked.', 404);
+      if (!secret) return fail('Receipt storage is unavailable.', 503);
+      if (action === 'receipt-need') {
+        const digests = parsed.digests ?? [];
+        const found = await db.prepare('SELECT digest FROM stored_objects WHERE scope=? AND digest IN (SELECT value FROM json_each(?))')
+          .bind(scope,JSON.stringify(digests)).all<{ digest: string }>();
+        const present = new Set(found.results.map(r => r.digest));
+        return reply({ missing: digests.filter(digest => !present.has(digest)) });
+      }
+      if (action === 'receipt-put') {
+        if (!parsed.data || !parsed.digest || !validReceipt(parsed.data) || await hash(parsed.data) !== parsed.digest) {
+          return fail('Invalid receipt or checksum.', 400);
+        }
+        if (!await saveObject(db,secret,scope,parsed.digest,parsed.data,TRIP_STORAGE)) {
+          await cleanupObjects(db);
+          if (!await saveObject(db,secret,scope,parsed.digest,parsed.data,TRIP_STORAGE)) return fail('Receipt storage is full.', 413);
+        }
+        return reply({});
+      }
+      const linked = await db.prepare('SELECT 1 FROM trip_receipts WHERE trip_id=? AND digest=? LIMIT 1').bind(id,parsed.digest ?? '').first();
+      if (!linked) return fail('Receipt unavailable.',404);
+      const data = await loadObject(db,secret,scope,parsed.digest!);
+      return data === null ? fail('Receipt unavailable.',404) : reply({ data });
+    }
+    if (action === 'create' && !row) {
+      const insert = db.prepare(`INSERT OR IGNORE INTO trips (id,owner_hash,document)
+        SELECT ?,?,? WHERE NOT EXISTS (SELECT 1 FROM trip_uploads WHERE trip_id=? AND owner_hash<>? AND expires>?)
+        AND ${available}`).bind(id,keyHash,document,id,keyHash,Date.now(),refs ?? '[]',scope);
+      if (refs) await db.batch([insert,mark(),link(),clear()]);
+      else await insert.run();
+      row = await find();
+      if (!row) return fail('Group creation is incomplete. Retry to finish uploading receipts.',409);
+    }
     if (!row) {
       if (action === 'delete') return reply({});
       return fail('Trip unavailable or access revoked.', 404);
     }
     const owner = row.owner_hash === keyHash;
-    const member = async () => Boolean(await db.prepare('SELECT 1 FROM members WHERE trip_id = ? AND key_hash = ?').bind(id, keyHash).first());
     if (action === 'join') {
       if (!token) return fail('An invite token is required.', 400);
-      if (owner || await member()) return reply({ trip: JSON.parse(row.document), revision: row.revision });
+      if (owner || await member()) return tripReply(row);
       const tokenHash = await hash(token);
       const now = Date.now();
       const [added] = await db.batch([
@@ -91,7 +168,7 @@ export async function POST(request: Request) {
       if (!added.meta.changes) return fail('This invitation has expired or has already been used.', 403);
       const latest = await find();
       if (!latest) return fail('Trip unavailable.', 404);
-      return reply({ trip: JSON.parse(latest.document), revision: latest.revision });
+      return tripReply(latest);
     }
     if (!owner && (!['pull', 'push'].includes(action) || !await member())) return fail('Trip unavailable or access revoked.', 404);
     if (action === 'invite-list') {
@@ -132,18 +209,33 @@ export async function POST(request: Request) {
     }
     if (action === 'push') {
       if (!revision) return fail('A revision is required.', 400);
-      const updated = await db.prepare(
-        'UPDATE trips SET document = ?, revision = revision + 1 WHERE id = ? AND revision = ? AND (owner_hash = ? OR EXISTS (SELECT 1 FROM members WHERE trip_id = ? AND key_hash = ?))'
-      ).bind(document, id, revision, keyHash, id, keyHash).run();
-      if (updated.meta.changes) return reply({ revision: revision + 1 });
+      const update = db.prepare(`UPDATE trips SET document=?,revision=revision+1 WHERE id=? AND revision=?
+        AND (owner_hash=? OR EXISTS (SELECT 1 FROM members WHERE trip_id=? AND key_hash=?)) AND ${available}`)
+        .bind(document,id,revision,keyHash,id,keyHash,refs ?? '[]',scope);
+      const cleanLegacy = db.prepare(`DELETE FROM trip_receipts WHERE trip_id=?
+        AND NOT EXISTS (SELECT 1 FROM json_each(?,'$.expenses') WHERE json_extract(value,'$.id')=expense_id)
+        AND EXISTS (SELECT 1 FROM trip_receipt_mutations WHERE trip_id=? AND mutation=?)`).bind(id,document,id,mutation);
+      const [updated] = await db.batch([update,mark(),...(refs ? [retirement(),link()] : [cleanLegacy]),clear()]);
+      if (updated.meta.changes) {
+        try { await cleanupObjects(db); } catch { /* Later writes retry maintenance. */ }
+        return reply({ revision: revision + 1 });
+      }
       if (!owner && !await member()) return fail('Trip unavailable or access revoked.', 404);
       const latest = await find();
       if (!latest) return fail('Trip unavailable.', 404);
-      if (latest.document === document) return reply({ revision: latest.revision });
+      const sameRefs = !parsed.receiptRefs || JSON.stringify([...parsed.receiptRefs].sort((a,b) => a.expense.localeCompare(b.expense))) ===
+        JSON.stringify((JSON.parse(latest.receipts) as NonNullable<typeof parsed.receiptRefs>).sort((a,b) => a.expense.localeCompare(b.expense)));
+      if (latest.document === document && sameRefs) return reply({ revision: latest.revision });
       return fail('Someone updated this trip. Choose which version to keep.', 409);
     }
-    if (action === 'create' && document !== row.document) return fail('This trip already exists in the cloud.', 409);
-    return reply({ trip: JSON.parse(row.document), revision: row.revision });
+    if (action === 'create') {
+      const sorted = (items: { expense: string; digest: string }[]) => JSON.stringify([...items].sort((a,b) => a.expense.localeCompare(b.expense)));
+      if (document !== row.document || (parsed.receiptRefs && sorted(parsed.receiptRefs) !== sorted(JSON.parse(row.receipts)))) {
+        return fail('This trip already exists in the cloud.', 409);
+      }
+    }
+    if (action === 'pull' && revision === row.revision) return reply({ revision: row.revision });
+    return tripReply(row);
   } catch {
     return fail('Cloud storage is temporarily unavailable. Try again shortly.', 503);
   }

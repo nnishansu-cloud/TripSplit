@@ -1,0 +1,18 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "tripsplit-v2-staging",
+  "main": "worker-entry.mjs",
+  "compatibility_date": "2026-03-01",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "triggers": { "crons": ["0 */6 * * *"] },
+  "assets": { "directory": ".open-next/assets", "binding": "ASSETS" },
+  "vars": { "TRIPSPLIT_ORIGIN": "https://tripsplit-v2-staging.nutrinepal.workers.dev" },
+  "d1_databases": [{
+    "binding": "DB",
+    "database_name": "tripsplit-v2-staging",
+    "database_id": "5d0bf575-d8d6-4894-8524-54ede0d6182d",
+    "migrations_dir": "migrations"
+  }]
+}

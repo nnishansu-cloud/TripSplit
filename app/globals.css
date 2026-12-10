@@ -207,3 +207,5 @@ textarea{resize:vertical;min-height:68px}
 .backup-area h3{display:flex;gap:6px;align-items:center}
 .account-message{padding:0 18px 14px;color:var(--purple);font-weight:650}
 @media(max-width:660px){.premium-welcome{grid-template-columns:1fr;min-height:0}.welcome-photo{min-height:175px;grid-row:1;background-position:center 56%}.account-profile{grid-template-columns:1fr}.account-profile>.btn{justify-self:start}}
+.storage-usage{display:grid;gap:4px}.storage-usage progress{width:100%;height:8px;accent-color:var(--purple)}
+.recovery-history{display:grid;gap:6px}.recovery-history summary{cursor:pointer;font-weight:650}.recovery-history .split-row{padding:5px 0}

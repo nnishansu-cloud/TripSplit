@@ -5,21 +5,12 @@ import type { PublicKeyCredentialCreationOptionsJSON, PublicKeyCredentialRequest
 import { Cloud, Fingerprint, ShieldCheck } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { mergeBackup } from '../lib/backup';
+import { accountRequest, backupHead, recoverBackup, saveBackup, type BackupHead } from '../lib/backup-client';
 import type { Workspace } from '../lib/storage';
 import { Field, Form, Modal, value } from './forms';
 
 type Profile = { id: string; name: string; handle: string };
-type Backup = { ownerId?: string; workspace?: Workspace; revision: number; updated?: number };
-
-async function accountRequest<T>(action: string, data?: Record<string, unknown>): Promise<T> {
-  const response = await fetch('/api/account', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
-    body: JSON.stringify({ action, ...data })
-  });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error ?? 'Account service is unavailable.');
-  return result as T;
-}
+type Backup = BackupHead & { ownerId: string };
 
 export function AccountPanel({ open, close, workspace, restore, online }: {
   open: boolean; close: () => void; workspace: Workspace; restore: (backup: Workspace) => void; online: boolean;
@@ -50,7 +41,7 @@ export function AccountPanel({ open, close, workspace, restore, online }: {
   useEffect(() => {
     if (!accountId || !open || !online) return;
     let active = true;
-    accountRequest<Backup>('backup-get', { accountId }).then(result => {
+    backupHead(accountId).then(result => {
       if (active) setBackup(current => current?.ownerId === accountId ? current : { ...result, ownerId: accountId });
     }).catch(error => { if (active) setMessage(error.message); });
     return () => { active = false; };
@@ -62,7 +53,7 @@ export function AccountPanel({ open, close, workspace, restore, online }: {
     const timer = window.setTimeout(async () => {
       setAutoSaving(true);
       try {
-        const result = await accountRequest<Backup>('backup-put', { accountId, revision, workspace });
+        const result = await saveBackup(accountId, revision, workspace);
         setBackup(previous => previous?.ownerId === accountId && previous.revision === revision
           ? { ...result, ownerId: accountId } : previous);
         setAutoBase(workspace);
@@ -73,7 +64,7 @@ export function AccountPanel({ open, close, workspace, restore, online }: {
       } finally {
         setAutoSaving(false);
       }
-    }, 2500);
+    }, 6000);
     return () => window.clearTimeout(timer);
   }, [accountId, auto, autoBase, autoSaving, backup, busy, online, workspace]);
 
@@ -138,30 +129,49 @@ export function AccountPanel({ open, close, workspace, restore, online }: {
           <h3><Cloud size={18}/> Cloud backup</h3>
           <p className="muted">{backup?.updated ? 'Last saved ' + new Date(backup.updated).toLocaleString() : 'Back up trips, receipts, packing lists and group access.'}</p>
           <p className="muted">Only back up this device if its trip data belongs in your account.</p>
+          {backup && <div className="storage-usage">
+            <progress aria-label="Encrypted backup storage" value={backup.bytes} max={backup.limit}/>
+            <small>{(backup.bytes / 1_000_000).toFixed(2)} MB of {backup.limit / 1_000_000} MB used, including history and pending uploads</small>
+          </div>}
           <div className="settings-buttons">
             <button className="btn primary" disabled={busy || autoSaving || backup?.ownerId !== profile.id} onClick={() => void run(async () => {
               if (!backup) return;
               // Existing backups are merged before upload so a new device cannot silently erase them.
-              const latest = await accountRequest<Backup>('backup-get', { accountId: profile.id });
+              const latest = await backupHead(profile.id);
               if (latest.revision !== backup.revision) {
                 setBackup({ ...latest, ownerId: profile.id }); setAutoAccount(undefined);
                 throw new Error('Another device saved a new backup. Restore it before saving.');
               }
-              const snapshot = latest.workspace ? mergeBackup(workspace, latest.workspace) : workspace;
-              const result = await accountRequest<Backup>('backup-put', { accountId: profile.id, revision: latest.revision, workspace: snapshot });
+              const snapshot = latest.revision && !auto ? mergeBackup(workspace, await recoverBackup(profile.id, latest.revision)) : workspace;
+              const result = await saveBackup(profile.id, latest.revision, snapshot);
               if (snapshot !== workspace) restore(snapshot);
               setBackup({ ...result, ownerId: profile.id }); setAutoBase(snapshot); setAutoAccount(profile.id);
               setMessage('Backup saved. Automatic backup is on for this session.');
             })}>Back up this device</button>
             <button className="btn secondary" disabled={busy || autoSaving || backup?.ownerId !== profile.id || !backup.revision} onClick={() => void run(async () => {
-              const latest = await accountRequest<Backup>('backup-get', { accountId: profile.id });
-              if (!latest.workspace) throw new Error('There is no backup to restore.');
-              const merged = mergeBackup(workspace, latest.workspace);
+              const latest = await backupHead(profile.id);
+              if (!latest.revision) throw new Error('There is no backup to restore.');
+              const merged = mergeBackup(workspace, await recoverBackup(profile.id, latest.revision));
               restore(merged); setBackup({ ...latest, ownerId: profile.id }); setAutoBase(merged); setAutoAccount(profile.id);
               setMessage('Missing trips restored. Existing device records were preserved.');
             })}>Restore missing trips</button>
             {auto && <button className="btn secondary" onClick={() => setAutoAccount(undefined)}>Pause automatic backup</button>}
           </div>
+          {backup?.versions.length ? <details className="recovery-history">
+            <summary>Backup history</summary>
+            <p className="muted">Recover a version as separate local trip copies. Group links stay with the original trips.</p>
+            {backup.versions.map(version => <div className="split-row" key={version.revision}>
+              <span>{new Date(version.updated).toLocaleString()} {version.legacy && '· Legacy'}</span>
+              <button className="btn secondary" disabled={busy || autoSaving} onClick={() => void run(async () => {
+                const archived = await recoverBackup(profile.id, version.revision);
+                const copies = archived.trips.map(trip => ({ ...trip, id: crypto.randomUUID() }));
+                const personal = Object.fromEntries(copies.map((trip, index) => [trip.id, archived.personal[archived.trips[index].id] ?? []]));
+                setAutoAccount(undefined);
+                restore({ ...archived, trips: copies, personal, shared: {}, selected: copies[0]?.id ?? '' });
+                setMessage('Recovery copies added to this device.');
+              })}>Recover copies</button>
+            </div>)}
+          </details> : null}
         </section>
         <div className="settings-buttons">
           <button className="btn secondary" disabled={busy} onClick={() => void run(() => setup('add'))}>Add a passkey</button>

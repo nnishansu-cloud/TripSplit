@@ -50,6 +50,12 @@ test('an invitation opens a shared trip on a separate device', async ({ page, br
   test.skip(!process.env.TRIPSPLIT_TEST_D1, 'Run against the local Cloudflare Worker with D1 migrations applied.');
   await page.goto('/');
   await page.getByRole('button', { name: 'Explore the demo' }).click();
+  const receiptImage = await page.screenshot({ type: 'png' });
+  await page.getByRole('button', { name: 'Add expense' }).click();
+  await page.getByLabel('Expense name').fill('Shared hotel receipt');
+  await page.getByLabel('Amount', { exact: true }).fill('24.10');
+  await page.getByLabel(/Receipt image/).setInputFiles({ name: 'receipt.png', mimeType: 'image/png', buffer: receiptImage });
+  await page.getByRole('dialog').getByRole('button', { name: 'Add expense' }).click();
   await page.getByRole('button', { name: 'Invite friends' }).click();
   await page.getByRole('button', { name: 'Generate invite' }).click();
   const link = page.getByRole('textbox', { name: 'Invite link' });
@@ -60,6 +66,9 @@ test('an invitation opens a shared trip on a separate device', async ({ page, br
     await phone.goto(await link.inputValue());
     await phone.getByRole('button', { name: 'Join trip' }).click();
     await expect(phone.getByRole('heading', { name: 'Gold Coast Getaway' })).toBeVisible();
+    await phone.getByRole('button', { name: 'Edit Shared hotel receipt' }).click();
+    await expect(phone.getByRole('link', { name: 'Download receipt' })).toHaveAttribute('href', /^data:image\/jpeg;base64,/);
+    await phone.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
     await phone.getByRole('button', { name: 'Add expense' }).click();
     await phone.getByLabel('Expense name').fill('Shared parking');
     await phone.getByLabel('Amount', { exact: true }).fill('12.00');

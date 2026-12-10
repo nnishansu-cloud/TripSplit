@@ -116,5 +116,21 @@ test('automatic receipt compression keeps a large image attachable', async ({ pa
   await page.getByRole('button', { name: 'Edit Hotel receipt' }).click();
   const receipt = await page.getByRole('link', { name: 'Download receipt' }).getAttribute('href');
   expect(receipt).toMatch(/^data:image\/jpeg;base64,/);
-  expect(Buffer.from(receipt!.split(',')[1], 'base64').length).toBeLessThanOrEqual(250_000);
+  expect(Buffer.from(receipt!.split(',')[1], 'base64').length).toBeLessThanOrEqual(150_000);
+});
+
+test('HEIC on a mobile viewport decodes to a compressed JPEG receipt', async ({ page }) => {
+  const fixture = process.env.TRIPSPLIT_HEIC_FIXTURE;
+  test.skip(!fixture, 'Set TRIPSPLIT_HEIC_FIXTURE to an actual HEIC image.');
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Explore the demo' }).click();
+  await page.getByRole('button', { name: 'Add expense' }).click();
+  await page.getByLabel('Expense name').fill('HEIC hotel receipt');
+  await page.getByLabel('Amount', { exact: true }).fill('19.20');
+  await page.getByLabel(/Receipt image/).setInputFiles(fixture!);
+  await page.getByRole('dialog').getByRole('button', { name: 'Add expense' }).click();
+  await page.getByRole('button', { name: 'Edit HEIC hotel receipt' }).click({ timeout: 20_000 });
+  const receipt = await page.getByRole('link', { name: 'Download receipt' }).getAttribute('href');
+  expect(receipt).toMatch(/^data:image\/jpeg;base64,/);
+  expect(Buffer.from(receipt!.split(',')[1], 'base64').length).toBeLessThanOrEqual(150_000);
 });
