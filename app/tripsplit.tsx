@@ -3,11 +3,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowRight, CalendarDays, Check, ChevronDown, ClipboardList, Cloud, CloudOff, Download, HandCoins,
-  LayoutDashboard, MapPin, Moon, Plane, Plus, ReceiptText, Settings, Sun, Trash2, Users, X
+  LayoutDashboard, MapPin, MessageCircle, Moon, Plane, Plus, ReceiptText, Settings, Sun, Trash2, Users, X
 } from 'lucide-react';
+import { AccountPanel } from './account';
+import { mergeBackup } from '../lib/backup';
 import { demoTrip } from '../lib/demo';
 import { balances, converted, maxRepayment, minorUnits, money, scale, settlements, shortDate, today, validateTrip, type Expense, type PackingItem, type Trip } from '../lib/model';
-import { accessKey, emptyWorkspace, readWorkspace, sync, SyncError, writeWorkspace, type Workspace } from '../lib/storage';
+import { accessKey, emptyWorkspace, readWorkspace, sync, SyncError, writeWorkspace, type Invitation, type Workspace } from '../lib/storage';
 import { Avatar, Empty, ExpenseList, initials, NoTrip, Overview, personName } from './dashboard';
 import { ExpenseForm, Field, Form, Modal, TripForm, value } from './forms';
 
@@ -46,6 +48,8 @@ function exportExpenses(trip: Trip) {
 export default function TripSplit() {
   const [workspace, setWorkspace] = useState<Workspace>(emptyWorkspace);
   const [ready, setReady] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const [welcome, setWelcome] = useState(false);
   const [tab, setTab] = useState<Tab>('Overview');
   const [dialog, setDialog] = useState<Dialog>();
   const [tripMenu, setTripMenu] = useState(false);
@@ -53,6 +57,7 @@ export default function TripSplit() {
   const [storageError, setStorageError] = useState('');
   const [personal, setPersonal] = useState(false);
   const [inviteLink, setInviteLink] = useState('');
+  const [invitations, setInvitations] = useState<Invitation[]>([]);
   const [copyStatus, setCopyStatus] = useState('');
   const [online, setOnline] = useState(true);
   const [syncing, setSyncing] = useState(false);
@@ -75,11 +80,7 @@ export default function TripSplit() {
       try {
         const saved = await readWorkspace();
         if (cancelled) return;
-        update(() => {
-          if (saved) return saved;
-          const demo = demoTrip();
-          return { ...emptyWorkspace, trips: [demo], selected: demo.id };
-        });
+        update(() => saved ?? emptyWorkspace);
       } catch {
         if (!cancelled) setStorageError('Device storage is unavailable. Changes may not survive a reload.');
       }
@@ -91,6 +92,7 @@ export default function TripSplit() {
         setDialog({ kind: 'join', id, token, key: accessKey() });
         history.replaceState(null, '', location.pathname + location.search);
       }
+      setWelcome(!current.current.trips.length && !token);
       setReady(true);
     }
     void initialize();
@@ -187,6 +189,7 @@ export default function TripSplit() {
   const trip = workspace.trips.find(item => item.id === workspace.selected) ?? workspace.trips[0];
   const share = trip && workspace.shared[trip.id];
   const navigate = (next: Tab) => {
+    setWelcome(false);
     setTab(next);
     window.scrollTo({ top: 0, behavior: 'instant' });
   };
@@ -226,7 +229,13 @@ export default function TripSplit() {
   };
   const saveAndClose = (next: Trip) => { storeTrip(next); close(); };
   const editingExpense = (expense?: Expense) => setDialog({ kind: 'expense', expense });
-  const openInvite = () => { setInviteLink(''); setCopyStatus(''); setDialog({ kind: 'invite' }); };
+  const openInvite = () => {
+    setInviteLink(''); setCopyStatus(''); setInvitations([]); setDialog({ kind: 'invite' });
+    if (trip && share?.role === 'owner' && share.revision && online) {
+      void sync('invite-list', trip.id, share.key).then(result => setInvitations(result.invitations ?? []),
+        error => setCopyStatus(error.message));
+    }
+  };
   const settings = () => setDialog({ kind: 'settings' });
   const toggleTheme = () => update(state => ({ ...state, dark: !state.dark }));
   const packing = trip ? (personal ? workspace.personal[trip.id] ?? [] : trip.packing) : [];
@@ -236,7 +245,7 @@ export default function TripSplit() {
     else storeTrip({ ...trip, packing: items });
   };
 
-  async function generateInvite() {
+  async function generateInvite(data: FormData) {
     if (!trip || locked.current) throw new Error('Wait for the current sync to finish.');
     if (!online) throw new Error('Reconnect to generate a group invitation.');
     let entry = current.current.shared[trip.id];
@@ -258,7 +267,9 @@ export default function TripSplit() {
       if (current.current.shared[trip.id]?.dirty) throw new Error('Resolve pending changes in Settings before inviting a traveller.');
     }
     const token = accessKey();
-    await sync('invite', trip.id, entry.key, { token });
+    await sync('invite', trip.id, entry.key, { token, label: value(data, 'label'), expiresIn: Number(value(data, 'lifetime') || 24) });
+    const pending = await sync('invite-list', trip.id, entry.key);
+    setInvitations(pending.invitations ?? []);
     setCopyStatus('');
     setInviteLink(location.origin + location.pathname + '#trip=' + trip.id + '&invite=' + token);
   }
@@ -282,6 +293,7 @@ export default function TripSplit() {
     }}><p className="muted">Accept this invitation to access the itinerary, shared packing list and expenses.</p></Form></Modal>;
     if (dialog.kind === 'settings') return <Modal title="Settings" close={close}>
       <div className="settings-body">
+        <div className="settings-row"><div><strong>TripSplit account</strong><p>Manage passkeys and restore trips on your devices.</p></div><button className="btn secondary" onClick={() => { close(); setAccountOpen(true); }}>Account &amp; backup</button></div>
         <div className="settings-row"><div><strong>Appearance</strong><p>Choose the theme for this device.</p></div><button className="btn secondary" onClick={toggleTheme}>{workspace.dark ? <Sun size={17}/> : <Moon size={17}/>} {workspace.dark ? 'Light mode' : 'Dark mode'}</button></div>
         <div className="settings-row"><div><strong>Install TripSplit</strong><p>Use Add to Home Screen in Safari on iPhone, or Install app in Chrome on Android.</p></div></div>
         <div className="settings-row"><div><strong>Gold Coast demo</strong><p>Explore a trip with four travellers and sample expenses.</p></div><button className="btn secondary" onClick={loadDemo}>Open demo</button></div>
@@ -313,12 +325,34 @@ export default function TripSplit() {
     if (dialog.kind === 'invite') return <Modal title="Invite friends" close={close}>
       {share?.role === 'member' ? <div className="settings-body"><p className="muted">Ask the trip owner to create an invitation.</p></div> :
         <Form close={close} submitLabel="Generate invite" save={generateInvite}>
-          <p className="muted">Create a private link for one traveller. It expires after 24 hours and can only be used once.</p>
+          <p className="muted">Create a private, single-use link for one traveller.</p>
+          <div className="field-grid">
+            <Field label="Guest label (optional)"><input name="label" placeholder="e.g. Alex" maxLength={80}/></Field>
+            <Field label="Link expires in"><select name="lifetime" defaultValue="24"><option value="1">1 hour</option><option value="24">24 hours</option><option value="72">3 days</option></select></Field>
+          </div>
+          {!!invitations.length && <div className="backup-area"><h3>Pending invitations</h3>
+            {invitations.map(invitation => <div className="split-row" key={invitation.id}>
+              <span>{invitation.label} <small className="muted">{new Date(invitation.expires).toLocaleString()}</small></span>
+              <button type="button" className="btn danger" aria-label={`Revoke invitation for ${invitation.label}`} onClick={async () => {
+                if (!share) return;
+                try {
+                  await sync('invite-revoke', trip.id, share.key, { inviteId: invitation.id });
+                  setInvitations(items => items.filter(item => item.id !== invitation.id));
+                  setInviteLink(''); setCopyStatus('Invitation revoked.');
+                } catch (error) { setCopyStatus((error as Error).message); }
+              }}>Revoke</button>
+            </div>)}
+          </div>}
           {inviteLink && <><Field label="Invite link"><input readOnly value={inviteLink} onFocus={e => e.target.select()}/></Field>
             <button type="button" className="btn secondary" onClick={async () => {
               try { await navigator.clipboard.writeText(inviteLink); setCopyStatus('Invite link copied.'); }
               catch { setCopyStatus('Select the invite link and copy it manually.'); }
-            }}>Copy invite link</button>{copyStatus && <p role="status" className="muted">{copyStatus}</p>}</>}
+            }}>Copy invite link</button>
+            {typeof navigator !== 'undefined' && navigator.share && <button type="button" className="btn secondary" onClick={async () => {
+              try { await navigator.share({ title: 'Join my TripSplit trip', url: inviteLink }); }
+              catch (error) { if ((error as Error).name !== 'AbortError') setCopyStatus('Use Copy invite link to share this invitation.'); }
+            }}>Share invite</button>}</>}
+          {copyStatus && <p role="status" className="muted">{copyStatus}</p>}
         </Form>}
     </Modal>;
     if (dialog.kind === 'people') return <Modal title="Trip travellers" close={close}><div className="settings-body">
@@ -367,7 +401,8 @@ export default function TripSplit() {
 
   function renderTab() {
     if (!ready) return <div className="loading" role="status">Loading TripSplit…</div>;
-    if (!trip) return <NoTrip create={() => setDialog({ kind: 'trip' })} loadDemo={loadDemo}/>;
+    if (welcome || !trip) return <NoTrip create={() => setDialog({ kind: 'trip' })} loadDemo={loadDemo}
+      account={() => setAccountOpen(true)} continueLocal={trip ? () => setWelcome(false) : undefined}/>;
     if (tab === 'Overview') return <Overview trip={trip} addExpense={() => editingExpense()} editExpense={editingExpense} editTrip={() => setDialog({ kind: 'trip', editing: true })}
       addTraveller={() => setDialog({ kind: 'traveller' })} manageTravellers={() => setDialog({ kind: 'people' })} invite={openInvite} navigate={navigate}/>;
     if (tab === 'Expenses') return <>
@@ -380,7 +415,13 @@ export default function TripSplit() {
       const totals = balances(trip);
       return <>
         <div className="section-head"><div><h1>Settle up</h1><p>See what everyone owes and record completed repayments.</p></div>
-          <button className="btn primary" disabled={trip.travellers.length < 2} onClick={() => setDialog({ kind: 'repayment' })}><Plus size={18}/> Record repayment</button></div>
+          <div className="settings-buttons">
+            {outstanding.length > 0 && <a className="btn secondary" target="_blank" rel="noopener noreferrer"
+              href={'https://wa.me/?text=' + encodeURIComponent([`TripSplit · ${trip.title} (${trip.currency})`,
+                ...outstanding.map(payment => `${personName(trip, payment.from)} → ${personName(trip, payment.to)}: ${money(payment.amount, trip.currency)}`)].join('\n'))}>
+              <MessageCircle size={17}/> Share on WhatsApp</a>}
+            <button className="btn primary" disabled={trip.travellers.length < 2} onClick={() => setDialog({ kind: 'repayment' })}><Plus size={18}/> Record repayment</button>
+          </div></div>
         <div className="dashboard-grid">
           <div className="column">
             <section className="panel list-panel"><div className="panel-heading"><h2>Suggested repayments</h2></div>
@@ -475,6 +516,8 @@ export default function TripSplit() {
     {/* The dialog closures access workspace refs only in event handlers. */}
     {/* eslint-disable-next-line react-hooks/refs */}
     {renderDialog()}
+    <AccountPanel open={accountOpen} close={() => setAccountOpen(false)} workspace={workspace} online={online}
+      restore={snapshot => { update(latest => mergeBackup(latest, snapshot)); setWelcome(false); }}/>
     {message && <div className="toast" role="status">{message}<button className="icon-button" aria-label="Dismiss message" onClick={() => setMessage('')}><X size={17}/></button></div>}
   </div>;
 }

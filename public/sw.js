@@ -1,4 +1,4 @@
-const CACHE = 'tripsplit-shell-v1';
+const CACHE = 'tripsplit-shell-v2';
 const SHELL = ['/', '/gold-coast.webp', '/mark.svg', '/manifest.webmanifest'];
 
 self.addEventListener('install', event => {

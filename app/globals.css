@@ -190,3 +190,20 @@ textarea{resize:vertical;min-height:68px}
   .modal[open]{animation:appear .2s ease-out both}
   @keyframes appear{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
 }
+
+.premium-welcome{display:grid;grid-template-columns:1fr 1fr;min-height:510px;border-radius:24px;overflow:hidden;background:#29164d;color:#fff;box-shadow:0 12px 40px #24113b25}
+.welcome-copy{padding:clamp(25px,5vw,75px);display:flex;align-items:flex-start;justify-content:center;flex-direction:column;background:radial-gradient(ellipse at 0 0,#6944a8,#382262 55%,#271449)}
+.welcome-copy h1{font-weight:820;letter-spacing:-.075em;font-size:clamp(42px,6vw,82px);line-height:.99;margin:19px 0 14px}
+.welcome-copy p{color:#f5eaff;max-width:330px;font-size:16px}
+.welcome-tag{color:#ffe5b6;display:inline-flex;gap:8px;align-items:center;border:1px solid #f3d6a478;border-radius:20px;padding:5px 9px;font-weight:730}
+.welcome-photo{background:linear-gradient(90deg,#29164d6e,transparent),url('/gold-coast.webp') center/cover}
+.welcome-link{display:inline-flex;align-items:center;gap:7px;color:#ffe5b6;font-weight:700;margin-top:18px}
+.welcome-link:hover{text-decoration:underline}
+.recovery-card h3,.backup-area h3{font-size:16px;font-weight:750}
+.recovery-card>svg,.backup-area svg{color:var(--purple)}
+.recovery-card code{user-select:all;padding:9px;border-radius:8px;background:var(--surface-alt);overflow-wrap:anywhere}
+.account-profile{display:grid;grid-template-columns:1fr auto;gap:8px;align-items:end}
+.backup-area{display:grid;gap:8px;padding:12px 0;border-block:1px solid var(--line)}
+.backup-area h3{display:flex;gap:6px;align-items:center}
+.account-message{padding:0 18px 14px;color:var(--purple);font-weight:650}
+@media(max-width:660px){.premium-welcome{grid-template-columns:1fr;min-height:0}.welcome-photo{min-height:175px;grid-row:1;background-position:center 56%}.account-profile{grid-template-columns:1fr}.account-profile>.btn{justify-self:start}}

@@ -1,13 +1,14 @@
 'use client';
 
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { compressReceipt } from '../lib/receipt';
 import { Trash2, X } from 'lucide-react';
 import { categories, currencies, minorUnits, modes, scale, today, type Currency, type Expense, type Trip } from '../lib/model';
 
 export function Modal({ title, children, close }: { title: string; children: ReactNode; close: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => { ref.current?.showModal(); }, []);
-  return <dialog ref={ref} className="modal" aria-labelledby="dialog-title" onCancel={close} onClick={event => {
+  return <dialog ref={ref} className="modal" aria-labelledby="dialog-title" onCancel={event => { event.preventDefault(); close(); }} onClick={event => {
     if (event.target === event.currentTarget) {
       const rect = event.currentTarget.getBoundingClientRect();
       if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) close();
@@ -89,10 +90,7 @@ export function ExpenseForm({ trip, expense, save, close, remove }: {
   return <Form close={close} remove={remove} submitLabel={expense ? 'Save expense' : 'Add expense'} save={async data => {
     const file = data.get('receipt');
     let image = receipt;
-    if (file instanceof File && file.size) {
-      if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size > 250_000) throw new Error('Choose a JPG, PNG or WebP image up to 250 KB.');
-      image = 'data:' + file.type + ';base64,' + btoa(Array.from(new Uint8Array(await file.arrayBuffer()), byte => String.fromCharCode(byte)).join(''));
-    }
+    if (file instanceof File && file.size) image = await compressReceipt(file);
     const ids = mode === 'Individual' ? [value(data, 'individual')] : selected;
     if (!ids.length) throw new Error('Select at least one traveller.');
     const shares = trip.travellers.filter(p => ids.includes(p.id)).map(p => ({
@@ -124,7 +122,7 @@ export function ExpenseForm({ trip, expense, save, close, remove }: {
         <label><input type="checkbox" checked={selected.includes(p.id)} onChange={event => setSelected(event.target.checked ? [...selected, p.id] : selected.filter(id => id !== p.id))}/>{p.name}</label>
         {mode !== 'Equal' && selected.includes(p.id) && <input aria-label={p.name + ' share'} inputMode="decimal" value={fieldValues[p.id] ?? ''} onChange={event => setFieldValues({ ...fieldValues, [p.id]: event.target.value })} placeholder={mode === 'Percentage' ? '%' : currency}/>}
       </div>)}</fieldset>}
-    <Field label="Receipt image (optional)"><input name="receipt" type="file" accept="image/jpeg,image/png,image/webp"/></Field>
+    <Field label="Receipt image (optional, compressed on device)"><input name="receipt" type="file" accept="image/jpeg,image/png,image/webp"/></Field>
     {receipt && <div className="split-row"><a className="text-link" href={receipt} download="receipt">Download receipt</a><button type="button" className="text-link" onClick={() => setReceipt(undefined)}>Remove receipt</button></div>}
   </Form>;
 }

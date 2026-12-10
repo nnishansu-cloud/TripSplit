@@ -47,15 +47,21 @@ export const accessKey = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('');
 
 export class SyncError extends Error {
-  constructor(message: string, readonly status: number) { super(message); }
+  readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
 }
 
-export async function sync(action: string, id: string, key: string, options: { trip?: Trip; revision?: number; token?: string } = {}) {
+export type Invitation = { id: string; expires: number; label: string };
+
+export async function sync(action: string, id: string, key: string, options: { trip?: Trip; revision?: number; token?: string; label?: string; expiresIn?: number; inviteId?: string } = {}) {
   const response = await fetch('/api/sync', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
     body: JSON.stringify({ action, id, key, ...options })
   });
   const result = await response.json();
   if (!response.ok) throw new SyncError(result.error ?? 'Cloud sync failed.', response.status);
-  return result as { trip: Trip; revision: number };
+  return result as { trip: Trip; revision: number; invitations?: Invitation[] };
 }

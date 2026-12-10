@@ -1,6 +1,6 @@
 import {
   ArrowDownLeft, ArrowRight, ArrowUpRight, BedDouble, CalendarDays, ChevronRight, CircleDollarSign, ClipboardList,
-  Compass, CreditCard, HandCoins, Luggage, MapPin, Pencil, Plane, Plus, ReceiptText, ShoppingBag, Users, Utensils, Wallet
+  Compass, CreditCard, HandCoins, MapPin, Pencil, Plane, Plus, ReceiptText, ShoppingBag, Users, Utensils, Wallet
 } from 'lucide-react';
 import { balances, categories, converted, money, shortDate, type Expense, type Trip } from '../lib/model';
 
@@ -117,8 +117,20 @@ export function Overview({ trip, addExpense, editExpense, editTrip, addTraveller
   </>;
 }
 
-export function NoTrip({ create, loadDemo }: { create: () => void; loadDemo: () => void }) {
-  return <section className="panel welcome"><span className="stat-icon purple"><Luggage size={27}/></span><h1>Where to next?</h1><p>Create a trip to plan with friends and share the costs.</p><div className="hero-actions">
-    <button className="btn primary" onClick={create}><Plus size={18}/> Create trip</button><button className="btn secondary" onClick={loadDemo}>Explore the demo</button>
-  </div></section>;
+export function NoTrip({ create, loadDemo, account, continueLocal }: {
+  create: () => void; loadDemo: () => void; account: () => void; continueLocal?: () => void;
+}) {
+  return <section className="premium-welcome">
+    <div className="welcome-copy">
+      <span className="welcome-tag"><Plane size={15}/> TripSplit</span>
+      <h1>Better trips.<br/>Simpler splits.</h1>
+      <p>Share expenses, organise the details and settle up in one place.</p>
+      <div className="hero-actions">
+        <button className="btn hero-primary" onClick={create}><Plus size={18}/> Create trip</button>
+        <button className="btn hero-secondary" onClick={account}>Sign in or create account</button>
+      </div>
+      <button className="welcome-link" onClick={continueLocal ?? loadDemo}>{continueLocal ? 'Continue to your trips' : 'Explore the demo'} <ArrowRight size={16}/></button>
+    </div>
+    <div className="welcome-photo" role="img" aria-label="Golden sunset over the Gold Coast shoreline"/>
+  </section>;
 }

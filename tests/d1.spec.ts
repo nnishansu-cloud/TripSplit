@@ -15,6 +15,15 @@ test('D1 protects trip access, consumes invites and rejects stale updates', asyn
   expect((await call('create', owner, { trip })).status()).toBe(200);
   try {
     expect((await call('pull', outsider)).status()).toBe(404);
+    const revokedToken = accessKey();
+    expect((await call('invite', owner, { token: revokedToken, label: 'Revoked guest', expiresIn: 1 })).status()).toBe(200);
+    const list = await (await call('invite-list', owner)).json();
+    expect(list.invitations).toHaveLength(1);
+    expect(list.invitations[0].label).toBe('Revoked guest');
+    expect(JSON.stringify(list)).not.toContain(revokedToken);
+    expect((await call('invite-list', outsider)).status()).toBe(404);
+    expect((await call('invite-revoke', owner, { inviteId: list.invitations[0].id })).status()).toBe(200);
+    expect((await call('join', outsider, { token: revokedToken })).status()).toBe(403);
     expect((await call('invite', owner, { token })).status()).toBe(200);
     const joined = await call('join', member, { token });
     expect(joined.status()).toBe(200);
@@ -40,6 +49,7 @@ test('D1 protects trip access, consumes invites and rejects stale updates', asyn
 test('an invitation opens a shared trip on a separate device', async ({ page, browser, baseURL }) => {
   test.skip(!process.env.TRIPSPLIT_TEST_D1, 'Run against the local Cloudflare Worker with D1 migrations applied.');
   await page.goto('/');
+  await page.getByRole('button', { name: 'Explore the demo' }).click();
   await page.getByRole('button', { name: 'Invite friends' }).click();
   await page.getByRole('button', { name: 'Generate invite' }).click();
   const link = page.getByRole('textbox', { name: 'Invite link' });

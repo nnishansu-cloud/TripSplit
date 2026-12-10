@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 
 test('mobile navigation, expense editing and persistence', async ({ page }) => {
   await page.goto('/');
+  await page.getByRole('button', { name: 'Explore the demo' }).click();
   await expect(page.getByRole('heading', { name: 'Gold Coast Getaway' })).toBeVisible();
   const navigation = page.getByRole('navigation', { name: 'Mobile navigation' });
   await navigation.getByRole('button', { name: 'Expenses' }).click();
@@ -17,6 +18,9 @@ test('mobile navigation, expense editing and persistence', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Edit Ferry tickets' })).toBeVisible();
   await navigation.getByRole('button', { name: 'Settle up' }).click();
   await expect(page.getByRole('heading', { name: 'Suggested repayments' })).toBeVisible();
+  const link = await page.getByRole('link', { name: 'Share on WhatsApp' }).getAttribute('href');
+  expect(link).toContain('https://wa.me/?text=');
+  expect(decodeURIComponent(link ?? '')).toContain('Gold Coast Getaway (AUD)');
   await page.getByRole('button', { name: 'Record', exact: true }).first().click();
   await page.getByRole('dialog').getByRole('button', { name: 'Record repayment' }).click();
   await expect(page.getByRole('button', { name: 'Remove repayment' })).toBeVisible();
@@ -35,6 +39,7 @@ test('mobile navigation, expense editing and persistence', async ({ page }) => {
 
 test('cold offline reload keeps the app and allows edits', async ({ page, context }) => {
   await page.goto('/');
+  await page.getByRole('button', { name: 'Explore the demo' }).click();
   await expect(page.getByRole('heading', { name: 'Gold Coast Getaway' })).toBeVisible();
   await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
   await context.setOffline(true);
@@ -50,6 +55,7 @@ test('cold offline reload keeps the app and allows edits', async ({ page, contex
 
 test('create and edit a trip, manage itinerary, and export CSV', async ({ page }) => {
   await page.goto('/');
+  await page.getByRole('button', { name: 'Explore the demo' }).click();
   await expect(page.getByRole('heading', { name: 'Gold Coast Getaway' })).toBeVisible();
   await page.getByRole('button', { name: 'New trip' }).click();
   await page.getByLabel('Trip name').fill('Hobart Weekend');
@@ -80,4 +86,35 @@ test('create and edit a trip, manage itinerary, and export CSV', async ({ page }
   page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: 'Delete', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Gold Coast Getaway' })).toBeVisible();
+});
+
+test('automatic receipt compression keeps a large image attachable', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Explore the demo' }).click();
+  const image = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1100;
+    canvas.height = 1100;
+    const ctx = canvas.getContext('2d')!;
+    const pixels = ctx.createImageData(canvas.width, canvas.height);
+    for (let offset = 0; offset < pixels.data.length; offset += 4) {
+      pixels.data[offset] = (offset * 6173 >>> 11) % 256;
+      pixels.data[offset + 1] = (offset * 17297 >>> 9) % 256;
+      pixels.data[offset + 2] = (offset * 1327 >>> 5) % 256;
+      pixels.data[offset + 3] = 255;
+    }
+    ctx.putImageData(pixels, 0, 0);
+    return canvas.toDataURL('image/png').split(',')[1];
+  });
+  const raw = Buffer.from(image, 'base64');
+  expect(raw.length).toBeGreaterThan(250_000);
+  await page.getByRole('button', { name: 'Add expense' }).click();
+  await page.getByLabel('Expense name').fill('Hotel receipt');
+  await page.getByLabel('Amount', { exact: true }).fill('15.00');
+  await page.getByLabel(/Receipt image/).setInputFiles({ name: 'receipt.png', mimeType: 'image/png', buffer: raw });
+  await page.getByRole('dialog').getByRole('button', { name: 'Add expense' }).click();
+  await page.getByRole('button', { name: 'Edit Hotel receipt' }).click();
+  const receipt = await page.getByRole('link', { name: 'Download receipt' }).getAttribute('href');
+  expect(receipt).toMatch(/^data:image\/jpeg;base64,/);
+  expect(Buffer.from(receipt!.split(',')[1], 'base64').length).toBeLessThanOrEqual(250_000);
 });
