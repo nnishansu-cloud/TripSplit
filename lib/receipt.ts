@@ -2,7 +2,7 @@ const MAX_INPUT = 15_000_000;
 const MAX_OUTPUT = 150_000;
 const MAX_PIXELS = 50_000_000;
 
-async function decodeReceipt(file: File) {
+export async function decodeReceipt(file: File) {
   const url = URL.createObjectURL(file);
   const image = new Image();
   try {

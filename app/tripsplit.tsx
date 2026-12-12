@@ -3,9 +3,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowRight, CalendarDays, Check, ChevronDown, ClipboardList, Cloud, CloudOff, Download, HandCoins,
-  LayoutDashboard, MapPin, MessageCircle, Moon, Plane, Plus, ReceiptText, Settings, Sun, Trash2, Users, X
+  LayoutDashboard, MapPin, MessageCircle, Moon, Plane, Plus, ReceiptText, ScanLine, Settings, Sun, Trash2, Users, X
 } from 'lucide-react';
 import { AccountPanel } from './account';
+import { ReceiptScanner } from './receipt-scanner';
 import { mergeBackup } from '../lib/backup';
 import { demoTrip } from '../lib/demo';
 import { balances, converted, maxRepayment, minorUnits, money, scale, settlements, shortDate, today, validateTrip, type Expense, type PackingItem, type Trip } from '../lib/model';
@@ -20,7 +21,7 @@ const navigation = [
 type Tab = typeof navigation[number][0];
 type Dialog =
   | { kind: 'trip'; editing?: boolean }
-  | { kind: 'expense'; expense?: Expense }
+  | { kind: 'expense' | 'scanner'; expense?: Expense }
   | { kind: 'traveller'; traveller?: Trip['travellers'][number] }
   | { kind: 'activity'; activity?: Trip['itinerary'][number] }
   | { kind: 'repayment'; payment?: Pick<Trip['repayments'][number], 'from' | 'to' | 'amount'> }
@@ -228,7 +229,7 @@ export default function TripSplit() {
     void reconcile(trip.id);
   };
   const saveAndClose = (next: Trip) => { storeTrip(next); close(); };
-  const editingExpense = (expense?: Expense) => setDialog({ kind: 'expense', expense });
+  const editingExpense = (expense?: Expense) => setDialog({ kind: expense?.bill ? 'scanner' : 'expense', expense });
   const openInvite = () => {
     setInviteLink(''); setCopyStatus(''); setInvitations([]); setDialog({ kind: 'invite' });
     if (trip && share?.role === 'owner' && share.revision && online) {
@@ -316,9 +317,15 @@ export default function TripSplit() {
       </div>
     </Modal>;
     if (!trip) return null;
+    if (dialog.kind === 'scanner') {
+      const expense = dialog.expense;
+      return <Modal title={expense?.bill ? 'Edit itemised expense' : 'Scan receipt'} close={close}><ReceiptScanner trip={trip} existing={expense} close={close}
+        remove={expense ? () => { if (window.confirm('Delete this expense?')) saveAndClose({ ...trip, expenses: trip.expenses.filter(e => e.id !== expense.id) }); } : undefined}
+        save={next => saveAndClose({ ...trip, expenses: expense ? trip.expenses.map(e => e.id === expense.id ? next : e) : [next, ...trip.expenses] })}/></Modal>;
+    }
     if (dialog.kind === 'expense') {
       const expense = dialog.expense;
-      return <Modal title={expense ? 'Edit expense' : 'Add an expense'} close={close}><ExpenseForm trip={trip} expense={expense} close={close}
+      return <Modal title={expense ? 'Edit expense' : 'Add an expense'} close={close}><ExpenseForm trip={trip} expense={expense} close={close} itemise={() => setDialog({ kind: 'scanner', expense })}
         remove={expense ? () => { if (window.confirm('Delete this expense?')) saveAndClose({ ...trip, expenses: trip.expenses.filter(e => e.id !== expense.id) }); } : undefined}
         save={next => saveAndClose({ ...trip, expenses: expense ? trip.expenses.map(e => e.id === next.id ? next : e) : [next, ...trip.expenses] })}/></Modal>;
     }
@@ -403,11 +410,11 @@ export default function TripSplit() {
     if (!ready) return <div className="loading" role="status">Loading TripSplit…</div>;
     if (welcome || !trip) return <NoTrip create={() => setDialog({ kind: 'trip' })} loadDemo={loadDemo}
       account={() => setAccountOpen(true)} continueLocal={trip ? () => setWelcome(false) : undefined}/>;
-    if (tab === 'Overview') return <Overview trip={trip} addExpense={() => editingExpense()} editExpense={editingExpense} editTrip={() => setDialog({ kind: 'trip', editing: true })}
+    if (tab === 'Overview') return <Overview trip={trip} scanReceipt={() => setDialog({ kind: 'scanner' })} addExpense={() => editingExpense()} editExpense={editingExpense} editTrip={() => setDialog({ kind: 'trip', editing: true })}
       addTraveller={() => setDialog({ kind: 'traveller' })} manageTravellers={() => setDialog({ kind: 'people' })} invite={openInvite} navigate={navigate}/>;
     if (tab === 'Expenses') return <>
       <div className="section-head"><div><h1>Expenses</h1><p>Track and split spending for {trip.title}.</p></div>
-        <div className="settings-buttons"><button className="btn secondary" onClick={() => exportExpenses(trip)}><Download size={17}/> Export CSV</button><button className="btn primary" onClick={() => editingExpense()}><Plus size={18}/> Add expense</button></div></div>
+        <div className="settings-buttons"><button className="btn secondary" onClick={() => exportExpenses(trip)}><Download size={17}/> Export CSV</button><button className="btn primary" onClick={() => setDialog({ kind: 'scanner' })}><ScanLine size={18}/> Scan receipt</button><button className="btn secondary" onClick={() => editingExpense()}><Plus size={18}/> Add expense</button></div></div>
       <section className="panel list-panel"><ExpenseList trip={trip} expenses={trip.expenses} edit={editingExpense}/></section>
     </>;
     if (tab === 'Settle up') {

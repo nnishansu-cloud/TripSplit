@@ -75,8 +75,8 @@ export function TripForm({ trip, save, close, remove }: { trip?: Trip; save: (tr
   </Form>;
 }
 
-export function ExpenseForm({ trip, expense, save, close, remove }: {
-  trip: Trip; expense?: Expense; save: (expense: Expense) => void; close: () => void; remove?: () => void;
+export function ExpenseForm({ trip, expense, save, close, remove, itemise }: {
+  trip: Trip; expense?: Expense; save: (expense: Expense) => void; close: () => void; remove?: () => void; itemise: () => void;
 }) {
   const [mode, setMode] = useState<Expense['mode']>(expense?.mode ?? 'Equal');
   const [currency, setCurrency] = useState(expense?.currency ?? trip.currency);
@@ -100,6 +100,7 @@ export function ExpenseForm({ trip, expense, save, close, remove }: {
       category: value(data, 'category') as Expense['category'], amount: minorUnits(value(data, 'amount'), scale(currency)),
       currency, payer: value(data, 'payer'), mode, shares, receipt: image, rate: currency === trip.currency ? '1' : value(data, 'rate') });
   }}>
+    <button type="button" className="text-link" onClick={itemise}>{expense ? 'Itemise this expense' : 'Scan or itemise a receipt'}</button>
     <Field label="Expense name"><input name="title" required maxLength={90} defaultValue={expense?.title} placeholder="e.g. Dinner by the beach"/></Field>
     <div className="field-grid">
       <Field label="Amount"><input name="amount" inputMode="decimal" required defaultValue={expense ? expense.amount / scale(expense.currency) : ''} placeholder="0.00"/></Field>

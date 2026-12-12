@@ -85,3 +85,19 @@ PLAYWRIGHT_BASE_URL=http://localhost:8787 TRIPSPLIT_TEST_D1=1 npm run test:e2e
 ```
 
 Set `CHROMIUM_PATH` to use a system Chromium executable. Set `TRIPSPLIT_IPHONE=1` for an iPhone 13 viewport in Chromium. Set `TRIPSPLIT_HEIC_FIXTURE` to a local HEIC image for the decode test and `TRIPSPLIT_STRESS=1` to run the bulk test on isolated local D1. Hosted smoke tests should omit the stress flag. Tests cover financial rounding, split methods, settlements, device persistence, mobile navigation, offline launch, receipt compression, invitation expiry controls and revocation, virtual-authenticator registration and sign-in, recovery replay and session revocation, encrypted backups, and migration of a populated Version 1 database.
+
+## Smart receipt scanner
+
+Choose **Scan receipt** from a trip. **Open camera** requests the phone's rear camera through the browser's file picker. You can also select HEIC/HEIF, JPEG, PNG, WebP or PDF files. OCR runs on the device using self-hosted Tesseract.js and English trained data. PDF.js rasterizes up to five pages locally. The first scan of each format may need internet access to cache its worker, language model and decoder. No receipt bytes or OCR text are sent to external services.
+
+Review the extracted merchant, date, currency, lines and adjustments. A gold **check** label marks low confidence, missing or ambiguous data, and inconsistent totals. The English model recognises common Latin-script layouts, Australian GST and several international tax labels and money formats. Verify foreign-language text, decimal separators and tax inclusion. Mark GST as included if the prices are already GST-inclusive. Set the foreign-currency exchange rate manually.
+
+Assign each line to one traveller or share it using equal, percentage or custom amounts. Line totals are the amounts charged for each item. The app distributes bill-level adjustments in proportion to assigned item costs and allocates remainder cents deterministically. The final bill must reconcile before it can be saved. The expense contributes to balances and settlements in the same way as other TripSplit expenses.
+
+Duplicate warnings compare the file checksum or the reviewed merchant, date, currency and amount within the trip. The reviewed bill is saved by default. **Keep compressed receipt image** retains the compressed photo or the first page of a PDF. Camera originals in the Photos app are unaffected. Existing encrypted backup and group sync storage handle itemised expenses without a new migration.
+
+Input files are limited to 15 MB. OCR rasters are limited to 3.2 million pixels per page. Images are handled one at a time, and scan workers are released after use. The on-device decoder, WebAssembly heap and browser may use additional memory. Retake blurry photos under even light and crop to the receipt if the scan is hard to read.
+
+[OCR runtime](https://github.com/naptha/tesseract.js) · [PDF renderer](https://github.com/mozilla/pdf.js)
+
+Run the OCR fixture suite with `npm run test:e2e -- tests/scanner.spec.ts`. Set `TRIPSPLIT_IPHONE=1` for an iPhone 13 viewport and `TRIPSPLIT_WEBKIT=1` to use an installed Playwright WebKit browser. The printed fixture score counts exact field matches, ignoring letter case and equivalent numeric formatting. The Chromium run also records retained page JavaScript heap after five scans. Neither measurement establishes accuracy or total memory use on physical iPhones.

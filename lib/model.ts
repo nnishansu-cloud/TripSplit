@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { billTotal, receiptBillSchema, type ReceiptBill } from './bill.ts';
 
 export const currencies = ['AUD', 'USD', 'EUR', 'GBP', 'NZD', 'CAD', 'JPY', 'IDR', 'SGD', 'THB', 'INR', 'CHF', 'KRW', 'MXN', 'AED', 'CNY', 'HKD', 'VND'] as const;
 export const categories = ['Accommodation', 'Food & Drink', 'Transport', 'Activities', 'Shopping', 'Other'] as const;
@@ -19,6 +20,7 @@ export const tripSchema = z.object({
     rate: z.string().regex(/^\d{1,7}(\.\d{1,8})?$/),
     mode: z.enum(modes),
     shares: z.array(z.object({ person: id, value: minor })).min(1).max(30),
+    bill: receiptBillSchema.optional(),
     receipt: z.string().max(340_000).regex(/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/).optional()
   })).max(500),
   repayments: z.array(z.object({ id, from: id, to: id, amount: z.number().int().positive().max(maxRepayment), date })).max(500),
@@ -65,6 +67,28 @@ export function allocate(total: number, weights: number[]) {
   return portions.map(p => p.amount);
 }
 
+export function itemisedShares(bill: ReceiptBill, final: number, travellers: string[]) {
+  if (billTotal(bill) !== final || final < 1) {
+    throw new Error('Items and adjustments must add up to the receipt total. Check whether tax is included.');
+  }
+  const totals = new Map(travellers.map(person => [person, 0]));
+  for (const item of bill.items) {
+    if (new Set(item.shares.map(s => s.person)).size !== item.shares.length || item.shares.some(s => !totals.has(s.person))) {
+      throw new Error('Choose valid travellers for each item.');
+    }
+    const weights = item.shares.map(share => item.method === 'Equal' ? 1 : share.value);
+    const sum = weights.reduce((total, weight) => total + weight, 0);
+    if (item.method === 'Percentage' && sum !== 10000) throw new Error('Each percentage item must add to 100%.');
+    if (item.method === 'Custom' && sum !== item.amount) throw new Error('Custom shares must add to their item total.');
+    const pieces = allocate(item.amount, weights);
+    item.shares.forEach((share, index) => totals.set(share.person, totals.get(share.person)! + pieces[index]));
+  }
+  // Apply bill-wide charges and discounts in proportion to the assigned item costs.
+  const active = travellers.filter(person => totals.get(person)! > 0);
+  const adjusted = allocate(final, active.map(person => totals.get(person)!));
+  return active.map((person, index) => ({ person, value: adjusted[index] }));
+}
+
 export function expenseShares(expense: Expense, base: Currency) {
   const weights = expense.shares.map(share => share.value);
   const sum = weights.reduce((a, b) => a + b, 0);
@@ -95,6 +119,13 @@ export function validateTrip(input: unknown): Trip {
   for (const expense of trip.expenses) {
     if (!people.has(expense.payer) || expense.shares.some(share => !people.has(share.person)) ||
       new Set(expense.shares.map(share => share.person)).size !== expense.shares.length) throw new Error('Choose valid travellers.');
+    if (expense.bill) {
+      const calculated = itemisedShares(expense.bill, expense.amount, trip.travellers.map(p => p.id));
+      if (expense.mode !== 'Unequal' || calculated.length !== expense.shares.length ||
+          calculated.some(expected => !expense.shares.some(actual => actual.person === expected.person && actual.value === expected.value))) {
+        throw new Error('Itemised shares do not match the expense.');
+      }
+    }
     expenseShares(expense, trip.currency);
   }
   for (const payment of trip.repayments) {

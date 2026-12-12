@@ -46,7 +46,7 @@ export async function POST(request: Request) {
       bytes += chunk.value.length;
       if (bytes > 900_000) {
         await reader.cancel();
-        return fail('Trip storage limit reached. Remove some receipt images.', 413);
+        return fail('Trip records exceed the sync size limit. Split large bills or trips into smaller records.', 413);
       }
       raw += decoder.decode(chunk.value, { stream: true });
     }

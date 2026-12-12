@@ -1,6 +1,6 @@
 import {
   ArrowDownLeft, ArrowRight, ArrowUpRight, BedDouble, CalendarDays, ChevronRight, CircleDollarSign, ClipboardList,
-  Compass, CreditCard, HandCoins, MapPin, Pencil, Plane, Plus, ReceiptText, ShoppingBag, Users, Utensils, Wallet
+  Compass, CreditCard, HandCoins, MapPin, Pencil, Plane, Plus, ReceiptText, ScanLine, ShoppingBag, Users, Utensils, Wallet
 } from 'lucide-react';
 import { balances, categories, converted, money, shortDate, type Expense, type Trip } from '../lib/model';
 
@@ -74,8 +74,8 @@ export function Travellers({ trip, add, manage }: { trip: Trip; add: () => void;
   </section>;
 }
 
-export function Overview({ trip, addExpense, editExpense, editTrip, addTraveller, manageTravellers, invite, navigate }: {
-  trip: Trip; addExpense: () => void; editExpense: (expense: Expense) => void; editTrip: () => void;
+export function Overview({ trip, scanReceipt, addExpense, editExpense, editTrip, addTraveller, manageTravellers, invite, navigate }: {
+  trip: Trip; scanReceipt: () => void; addExpense: () => void; editExpense: (expense: Expense) => void; editTrip: () => void;
   addTraveller: () => void; manageTravellers: () => void; invite: () => void; navigate: (tab: 'Expenses' | 'Settle up') => void;
 }) {
   const spent = totalSpent(trip);
@@ -88,7 +88,8 @@ export function Overview({ trip, addExpense, editExpense, editTrip, addTraveller
         <h1 id="trip-title">{trip.title}</h1>
         <div className="hero-meta"><span><MapPin size={16}/>{trip.destination}</span><span><CalendarDays size={16}/>{dated}</span></div>
         <div className="hero-actions">
-          <button className="btn hero-primary" onClick={addExpense}><Plus size={18}/> Add expense</button>
+          <button className="btn hero-primary" onClick={scanReceipt}><ScanLine size={18}/> Scan receipt</button>
+          <button className="btn hero-secondary" onClick={addExpense}><Plus size={18}/> Add expense</button>
           <button className="btn hero-secondary" onClick={invite}><Users size={16}/> Invite friends</button>
         </div>
       </div>

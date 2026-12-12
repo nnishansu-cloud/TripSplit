@@ -1,4 +1,4 @@
-const CACHE = 'tripsplit-shell-v2-records';
+const CACHE = 'tripsplit-shell-v2-scanner';
 const SHELL = ['/', '/gold-coast.webp', '/mark.svg', '/manifest.webmanifest'];
 
 self.addEventListener('install', event => {
@@ -28,7 +28,7 @@ self.addEventListener('fetch', event => {
     }).catch(async () => (await caches.match('/')) || Response.error()));
     return;
   }
-  if (url.pathname.startsWith('/_next/static/') || SHELL.includes(url.pathname)) {
+  if (url.pathname.startsWith('/_next/static/') || url.pathname.startsWith('/ocr/v1/') || SHELL.includes(url.pathname)) {
     event.respondWith((async () => {
       const cache = await caches.open(CACHE);
       const cached = await cache.match(event.request);

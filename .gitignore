@@ -8,3 +8,5 @@ next-env.d.ts
 .dev.vars*
 playwright-report/
 test-results/
+
+public/ocr/
