@@ -10,7 +10,10 @@ export const workspaceSchema = z.object({
   personal: z.record(uuid, z.array(packing).max(250)),
   shared: z.record(uuid, z.object({
     key: z.string().regex(/^[a-f0-9]{64}$/), revision: z.number().int().nonnegative(),
-    role: z.enum(['owner', 'member']), dirty: z.boolean(), deleted: z.boolean().optional()
+    role: z.enum(['owner', 'member']), dirty: z.boolean(), deleted: z.boolean().optional(),
+    pending: z.array(z.object({
+      id: uuid, before: z.string().regex(/^[a-f0-9]{64}$/).nullable(), change: uuid
+    })).max(500).optional()
   })),
   dark: z.boolean()
 });

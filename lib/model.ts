@@ -21,6 +21,7 @@ export const tripSchema = z.object({
     mode: z.enum(modes),
     shares: z.array(z.object({ person: id, value: minor })).min(1).max(30),
     bill: receiptBillSchema.optional(),
+    receiptDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     receipt: z.string().max(340_000).regex(/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/).optional()
   })).max(500),
   repayments: z.array(z.object({ id, from: id, to: id, amount: z.number().int().positive().max(maxRepayment), date })).max(500),

@@ -217,3 +217,4 @@ textarea{resize:vertical;min-height:68px}
 .scan-items>.btn{justify-self:start}.scan-line{border:1px solid var(--line);border-radius:10px;padding:8px;display:grid;gap:6px}
 .scan-line legend{padding:0 5px;font-weight:700}.scan-line-header{display:grid;grid-template-columns:1fr auto;align-items:end}
 .scan-prices{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.scan-uncertain{outline:1px solid #c58d35;background:var(--surface-alt);border-radius:7px;padding:4px}
+.group-sync-status{display:flex;gap:8px;align-items:center;margin-bottom:8px}.group-sync-status>.btn{min-height:28px;padding:2px 8px;font-size:12px}

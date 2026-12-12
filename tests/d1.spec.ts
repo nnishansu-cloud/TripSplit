@@ -38,6 +38,16 @@ test('D1 protects trip access, consumes invites and rejects stale updates', asyn
     expect((await call('push', owner, { trip, revision: 1 })).status()).toBe(409);
     const latest = await call('pull', owner);
     expect(await latest.json()).toMatchObject({ revision: 2, trip: { title: next.title } });
+    const receipt = { ...trip.expenses[0], id: crypto.randomUUID(), title: 'Retry-safe addition' };
+    const change = { before: null, expenseId: receipt.id, expense: receipt };
+    expect((await call('expense', outsider, change)).status()).toBe(404);
+    const committed = await call('expense', member, change);
+    expect(committed.status()).toBe(200);
+    expect((await committed.json()).revision).toBe(3);
+    const replay = await call('expense', member, change);
+    expect((await replay.json()).revision).toBe(3);
+    const canonical = await (await call('pull', owner)).json();
+    expect(canonical.trip.expenses.filter((item: { id: string }) => item.id === receipt.id)).toHaveLength(1);
     expect((await call('revoke', owner)).status()).toBe(200);
     expect((await call('pull', member)).status()).toBe(404);
   } finally {

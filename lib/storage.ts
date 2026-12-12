@@ -1,8 +1,9 @@
 import { hashToken } from './account-crypto.ts';
 import { parallelEach } from './backup-client.ts';
-import type { PackingItem, Trip } from './model';
+import type { PendingExpense, TripActivity } from './expense-sync';
+import type { Expense, PackingItem, Trip } from './model';
 
-export type Shared = { key: string; revision: number; role: 'owner' | 'member'; dirty: boolean; deleted?: boolean };
+export type Shared = { key: string; revision: number; role: 'owner' | 'member'; dirty: boolean; deleted?: boolean; pending?: PendingExpense[] };
 export type Workspace = {
   trips: Trip[];
   selected: string;
@@ -59,17 +60,21 @@ export class SyncError extends Error {
 export type Invitation = { id: string; expires: number; label: string };
 
 type ReceiptRef = { expense: string; digest: string };
-type SyncResult = { trip?: Trip; revision: number; invitations?: Invitation[]; receiptRefs?: ReceiptRef[]; missing?: string[]; data?: string };
+type SyncResult = { trip?: Trip; revision: number; invitations?: Invitation[]; receiptRefs?: ReceiptRef[]; missing?: string[]; data?: string; activity?: TripActivity[] };
 type SyncOptions = { trip?: Trip; revision?: number; token?: string; label?: string; expiresIn?: number; inviteId?: string; localTrip?: Trip };
 
 async function requestSync(action: string, id: string, key: string, fields?: Record<string, unknown>): Promise<SyncResult> {
-  const response = await fetch('/api/sync', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
-    body: JSON.stringify({ action, id, key, ...fields })
-  });
-  const result = await response.json();
-  if (!response.ok) throw new SyncError(result.error ?? 'Cloud sync failed.', response.status);
-  return result;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
+  try {
+    const response = await fetch('/api/sync', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
+      body: JSON.stringify({ action, id, key, ...fields }), signal: controller.signal
+    });
+    const result = await response.json().catch(() => { throw new SyncError('Cloud sync returned an invalid response.', response.status); });
+    if (!response.ok) throw new SyncError(result.error ?? 'Cloud sync failed.', response.status);
+    return result;
+  } finally { clearTimeout(timeout); }
 }
 
 export async function sync(action: string, id: string, key: string, options: SyncOptions = {}) {
@@ -78,10 +83,10 @@ export async function sync(action: string, id: string, key: string, options: Syn
   const refs: ReceiptRef[] = [];
   if (trip && (action === 'create' || action === 'push')) {
     await parallelEach(trip.expenses, async expense => {
-      if (!expense.receipt) return;
-      const digest = await hashToken(expense.receipt);
+      const digest = expense.receiptDigest ?? (expense.receipt ? await hashToken(expense.receipt) : undefined);
+      if (!digest) return;
       refs.push({ expense: expense.id, digest });
-      known.set(digest, expense.receipt);
+      if (expense.receipt) known.set(digest, expense.receipt);
     });
     if (refs.length) {
       if (action === 'create') await requestSync('receipt-reserve', id, key);
@@ -91,7 +96,7 @@ export async function sync(action: string, id: string, key: string, options: Syn
         await parallelEach(missing ?? [], digest => requestSync('receipt-put', id, key, { digest, data: known.get(digest) }).then(() => {}));
       }
     }
-    const compact = { ...trip, expenses: trip.expenses.map(expense => ({ ...expense, receipt: undefined })) };
+    const compact = { ...trip, expenses: trip.expenses.map(expense => ({ ...expense, receipt: undefined, receiptDigest: undefined })) };
     const result = await requestSync(action, id, key, { ...fields, trip: compact, receiptRefs: refs });
     // A successful create saved exactly this client document, including its receipts.
     if (action === 'create' && result.trip) result.trip = trip;
@@ -99,22 +104,33 @@ export async function sync(action: string, id: string, key: string, options: Syn
   }
   const result = await requestSync(action, id, key, fields);
   if (result.trip && result.receiptRefs?.length) {
-    const receipts = new Map<string, string>();
-    await parallelEach(localTrip?.expenses ?? [], async expense => {
-      if (expense.receipt) receipts.set(await hashToken(expense.receipt), expense.receipt);
-    });
-    const digests = [...new Set(result.receiptRefs.map(ref => ref.digest))];
-    await parallelEach(digests.filter(digest => !receipts.has(digest)), async digest => {
-      const { data } = await requestSync('receipt-get', id, key, { digest });
-      if (!data || await hashToken(data) !== digest) throw new SyncError('Receipt changed during sync. Retry to load it.', 409);
-      receipts.set(digest, data);
-    });
     const refsByExpense = new Map(result.receiptRefs.map(ref => [ref.expense, ref.digest]));
-    const remote = result.trip;
-    result.trip = { ...remote, expenses: remote.expenses.map(expense => {
+    const localById = new Map(localTrip?.expenses.map(expense => [expense.id, expense]));
+    result.trip = { ...result.trip, expenses: await Promise.all(result.trip.expenses.map(async expense => {
       const digest = refsByExpense.get(expense.id);
-      return digest ? { ...expense, receipt: receipts.get(digest)! } : expense;
-    }) };
+      if (!digest) return expense;
+      const local = localById.get(expense.id);
+      const localDigest = local?.receiptDigest ?? (local?.receipt ? await hashToken(local.receipt) : undefined);
+      return { ...expense, receiptDigest: digest, receipt: localDigest === digest ? local?.receipt : undefined };
+    })) };
   }
   return result;
+}
+
+export async function syncExpense(id: string, key: string, entry: PendingExpense, expense?: Expense) {
+  const digest = expense?.receiptDigest ?? (expense?.receipt ? await hashToken(expense.receipt) : undefined);
+  if (digest && expense?.receipt) {
+    const { missing } = await requestSync('receipt-need', id, key, { digests: [digest] });
+    if (missing?.length) await requestSync('receipt-put', id, key, { digest, data: expense.receipt });
+  }
+  return requestSync('expense', id, key, {
+    expenseId: entry.id, before: entry.before, digest,
+    expense: expense ? { ...expense, receipt: undefined, receiptDigest: undefined } : undefined
+  });
+}
+
+export async function loadSharedReceipt(id: string, key: string, digest: string) {
+  const { data } = await requestSync('receipt-get', id, key, { digest });
+  if (!data || await hashToken(data) !== digest) throw new SyncError('The shared receipt could not be verified.',503);
+  return data;
 }

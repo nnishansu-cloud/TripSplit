@@ -24,7 +24,7 @@ function startingFields(trip: Trip, existing?: Expense): ReceiptFields {
 }
 
 export function ReceiptScanner({ trip, existing, close, save, remove }: {
-  trip: Trip; existing?: Expense; close: () => void; save: (expense: Expense) => void; remove?: () => void;
+  trip: Trip; existing?: Expense; close: () => void; save: (expense: Expense) => void | Promise<void>; remove?: () => void;
 }) {
   const [fields, setFields] = useState(() => startingFields(trip, existing));
   const [lines, setLines] = useState<Line[]>(() => (existing?.bill?.items ?? []).map(item => ({
@@ -39,7 +39,8 @@ export function ReceiptScanner({ trip, existing, close, save, remove }: {
   const [uncertain, setUncertain] = useState<string[]>([]);
   const [confidence, setConfidence] = useState<number>();
   const [preview, setPreview] = useState(existing?.receipt);
-  const [retain, setRetain] = useState(Boolean(existing?.receipt));
+  const [retain, setRetain] = useState(Boolean(existing?.receipt || existing?.receiptDigest));
+  const [receiptDigest, setReceiptDigest] = useState(existing?.receiptDigest);
   const [fingerprint, setFingerprint] = useState(existing?.bill?.fingerprint);
   const [duplicateAllowed, setDuplicateAllowed] = useState(false);
   const controller = useRef<AbortController | null>(null);
@@ -66,6 +67,7 @@ export function ReceiptScanner({ trip, existing, close, save, remove }: {
       setUncertain(result.uncertain);
       setFingerprint(result.fingerprint);
       setPreview(result.preview);
+      setReceiptDigest(undefined);
       setRetain(false);
       setDuplicateAllowed(false);
       setReview(true);
@@ -140,19 +142,19 @@ export function ReceiptScanner({ trip, existing, close, save, remove }: {
         <button className="text-link" onClick={() => { controller.current?.abort(); setStatus('Stopping scan…'); }}>Stop</button></div>}
       {failure && <p className="error" role="alert">{failure}</p>}
     </div>
-    {review && !scanning && <Form close={close} remove={remove} submitLabel="Save itemised expense" save={data => {
+    {review && !scanning && <Form close={close} remove={remove} submitLabel="Save itemised expense" save={async data => {
       if (duplicate && !duplicateAllowed) throw new Error('Review the possible duplicate before saving.');
       if (!lines.length) throw new Error('Add at least one item.');
       let bill: ReceiptBill;
       try { bill = billData(); }
       catch { throw new Error('Check item names, quantities, prices and traveller allocations.'); }
       const total = amount(fields.total);
-      save({
+      await save({
         id: existing?.id ?? crypto.randomUUID(), title: fields.merchant.trim(), date: fields.date,
         amount: total, category: value(data, 'category') as Expense['category'], payer: value(data, 'payer'),
         currency: fields.currency, rate: fields.currency === trip.currency ? '1' : value(data, 'rate'),
         mode: 'Unequal', shares: itemisedShares(bill, total, trip.travellers.map(p => p.id)),
-        bill, receipt: retain ? preview : undefined
+        bill, receipt: retain ? preview : undefined, receiptDigest: retain ? receiptDigest : undefined
       });
       setPreview(undefined);
     }}>
@@ -215,7 +217,8 @@ export function ReceiptScanner({ trip, existing, close, save, remove }: {
         {previewShares.map(share => <div className="split-row" key={share.person}><span>{trip.travellers.find(p => p.id === share.person)?.name}</span><strong>{money(share.value, fields.currency)}</strong></div>)}
       </section>}
       {duplicate && <label className="scan-check scan-uncertain"><input type="checkbox" checked={duplicateAllowed} onChange={e => setDuplicateAllowed(e.target.checked)}/> Possible duplicate. Save as a separate expense.</label>}
-      {preview && <label className="scan-check"><input type="checkbox" checked={retain} onChange={e => setRetain(e.target.checked)}/> Keep compressed receipt image{confidence !== undefined ? ' (first page for PDFs)' : ''}</label>}
+      {existing?.receipt && preview === existing.receipt && <a className="text-link" href={preview} download="receipt">Download receipt</a>}
+      {(preview || receiptDigest) && <label className="scan-check"><input type="checkbox" checked={retain} onChange={e => setRetain(e.target.checked)}/> Keep compressed receipt image{confidence !== undefined ? ' (first page for PDFs)' : ''}</label>}
     </Form>}
   </>;
 }

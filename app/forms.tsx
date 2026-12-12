@@ -31,14 +31,17 @@ export function Form({ children, save, close, remove, submitLabel = 'Save change
 }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submitting.current) return;
+    submitting.current = true;
     setError('');
     setBusy(true);
     const data = new FormData(event.currentTarget);
     try { await save(data); }
     catch (issue) { setError((issue as Error).message); }
-    finally { setBusy(false); }
+    finally { submitting.current = false; setBusy(false); }
   }
   return <form onSubmit={submit} className="edit-form">
     {children}
@@ -76,12 +79,13 @@ export function TripForm({ trip, save, close, remove }: { trip?: Trip; save: (tr
 }
 
 export function ExpenseForm({ trip, expense, save, close, remove, itemise }: {
-  trip: Trip; expense?: Expense; save: (expense: Expense) => void; close: () => void; remove?: () => void; itemise: () => void;
+  trip: Trip; expense?: Expense; save: (expense: Expense) => void | Promise<void>; close: () => void; remove?: () => void; itemise: () => void;
 }) {
   const [mode, setMode] = useState<Expense['mode']>(expense?.mode ?? 'Equal');
   const [currency, setCurrency] = useState(expense?.currency ?? trip.currency);
   const [selected, setSelected] = useState(expense?.shares.map(s => s.person) ?? trip.travellers.map(p => p.id));
   const [receipt, setReceipt] = useState(expense?.receipt);
+  const [receiptDigest, setReceiptDigest] = useState(expense?.receiptDigest);
   const [fieldValues, setFieldValues] = useState<Record<string, string>>(() => Object.fromEntries(
     expense && ['Percentage', 'Unequal'].includes(expense.mode) ? expense.shares.map(s => [
       s.person, String(s.value / (expense.mode === 'Percentage' ? 100 : scale(expense.currency)))
@@ -96,9 +100,9 @@ export function ExpenseForm({ trip, expense, save, close, remove, itemise }: {
     const shares = trip.travellers.filter(p => ids.includes(p.id)).map(p => ({
       person: p.id, value: mode === 'Equal' || mode === 'Individual' ? 1 : minorUnits(fieldValues[p.id] || '0', mode === 'Percentage' ? 100 : scale(currency))
     }));
-    save({ id: expense?.id ?? crypto.randomUUID(), title: value(data, 'title'), date: value(data, 'date'),
+    await save({ id: expense?.id ?? crypto.randomUUID(), title: value(data, 'title'), date: value(data, 'date'),
       category: value(data, 'category') as Expense['category'], amount: minorUnits(value(data, 'amount'), scale(currency)),
-      currency, payer: value(data, 'payer'), mode, shares, receipt: image, rate: currency === trip.currency ? '1' : value(data, 'rate') });
+      currency, payer: value(data, 'payer'), mode, shares, receipt: image, receiptDigest: file instanceof File && file.size ? undefined : receiptDigest, rate: currency === trip.currency ? '1' : value(data, 'rate') });
   }}>
     <button type="button" className="text-link" onClick={itemise}>{expense ? 'Itemise this expense' : 'Scan or itemise a receipt'}</button>
     <Field label="Expense name"><input name="title" required maxLength={90} defaultValue={expense?.title} placeholder="e.g. Dinner by the beach"/></Field>
@@ -124,6 +128,9 @@ export function ExpenseForm({ trip, expense, save, close, remove, itemise }: {
         {mode !== 'Equal' && selected.includes(p.id) && <input aria-label={p.name + ' share'} inputMode="decimal" value={fieldValues[p.id] ?? ''} onChange={event => setFieldValues({ ...fieldValues, [p.id]: event.target.value })} placeholder={mode === 'Percentage' ? '%' : currency}/>}
       </div>)}</fieldset>}
     <Field label="Receipt image (optional, compressed on device)"><input name="receipt" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif"/></Field>
-    {receipt && <div className="split-row"><a className="text-link" href={receipt} download="receipt">Download receipt</a><button type="button" className="text-link" onClick={() => setReceipt(undefined)}>Remove receipt</button></div>}
+    {(receipt || receiptDigest) && <div className="split-row">
+      {receipt ? <a className="text-link" href={receipt} download="receipt">Download receipt</a> : <span className="muted">Shared image unavailable. Reopen while online to download.</span>}
+      <button type="button" className="text-link" onClick={() => { setReceipt(undefined); setReceiptDigest(undefined); }}>Remove receipt</button>
+    </div>}
   </Form>;
 }

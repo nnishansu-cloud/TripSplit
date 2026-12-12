@@ -101,3 +101,11 @@ Input files are limited to 15 MB. OCR rasters are limited to 3.2 million pixels 
 [OCR runtime](https://github.com/naptha/tesseract.js) · [PDF renderer](https://github.com/mozilla/pdf.js)
 
 Run the OCR fixture suite with `npm run test:e2e -- tests/scanner.spec.ts`. Set `TRIPSPLIT_IPHONE=1` for an iPhone 13 viewport and `TRIPSPLIT_WEBKIT=1` to use an installed Playwright WebKit browser. The printed fixture score counts exact field matches, ignoring letter case and equivalent numeric formatting. The Chromium run also records retained page JavaScript heap after five scans. Neither measurement establishes accuracy or total memory use on physical iPhones.
+
+### Shared expense synchronisation
+
+Each group uses one authorised D1 trip. Expense saves and deletes are queued in IndexedDB before upload. Stable expense IDs and expected record versions let different expenses sync independently and keep retries idempotent. If two members change the same expense, both versions remain available until you pick one in **Settings**. **Save a local copy** preserves a separate draft before resolving older whole-trip conflicts. Legacy devices may need to review stale drafts because older saves recorded only a whole-trip revision.
+
+Open trips check for changes about every five seconds while active, with a slower interval when idle. Returning to a visible PWA or reconnecting also triggers sync. The app shows **Syncing**, **Synced**, **Offline** or **Failed**. Mobile operating systems can suspend background tabs and PWAs, so foreground the app to resume. A guest's invitation label is used in new-expense notifications. Optional shared images are downloaded only when opened, after membership is checked, so image transfers never block the financial records. Previously downloaded images are available offline.
+
+The additive `0004_trip_activity.sql` migration adds invitation labels and a bounded activity history without replacing existing trip or receipt tables.

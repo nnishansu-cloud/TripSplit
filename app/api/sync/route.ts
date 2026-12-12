@@ -1,7 +1,8 @@
 import { getCloudflareContext } from '@opennextjs/cloudflare';
 import type { D1Database } from '@cloudflare/workers-types';
 import { z } from 'zod';
-import { validateTrip } from '../../../lib/model';
+import { applyExpense, expenseVersion } from '../../../lib/expense-sync';
+import { validateTrip, type Trip } from '../../../lib/model';
 import { cleanupObjects, loadObject, saveObject, TRIP_STORAGE } from '../../../lib/object-storage';
 import { validReceipt } from '../../../lib/receipt-data';
 import { digestSchema } from '../../../lib/backup-records';
@@ -9,7 +10,7 @@ import { digestSchema } from '../../../lib/backup-records';
 const schema = z.object({
   id: z.string().uuid(),
   key: z.string().regex(/^[a-f0-9]{64}$/),
-  action: z.enum(['create', 'pull', 'push', 'delete', 'invite', 'join', 'revoke', 'invite-list', 'invite-revoke', 'receipt-reserve', 'receipt-put', 'receipt-get', 'receipt-need']),
+  action: z.enum(['create', 'pull', 'push', 'expense', 'delete', 'invite', 'join', 'revoke', 'invite-list', 'invite-revoke', 'receipt-reserve', 'receipt-put', 'receipt-get', 'receipt-need']),
   revision: z.number().int().positive().optional(),
   token: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   label: z.string().trim().max(80).optional(),
@@ -19,6 +20,9 @@ const schema = z.object({
   data: z.string().max(340_000).optional(),
   digest: digestSchema.optional(),
   digests: z.array(digestSchema).max(300).optional(),
+  expenseId: z.string().uuid().optional(),
+  before: digestSchema.nullable().optional(),
+  expense: z.unknown().optional(),
   trip: z.unknown().optional()
 });
 const reply = (data: unknown, status = 200) => Response.json(data, {
@@ -71,7 +75,14 @@ export async function POST(request: Request) {
   const find = () => db.prepare(`SELECT owner_hash,document,revision,
       (SELECT json_group_array(json_object('expense',expense_id,'digest',digest)) FROM trip_receipts WHERE trip_id=trips.id) AS receipts
       FROM trips WHERE id=?`).bind(id).first<Row>();
-  const tripReply = (row: Row) => reply({ trip: JSON.parse(row.document), revision: row.revision, receiptRefs: JSON.parse(row.receipts) });
+  const tripReply = async (row: Row) => {
+    const activity = action === 'pull' && revision !== undefined
+      ? await db.prepare(`SELECT revision,actor,title,amount,currency,receipt FROM trip_activity
+          WHERE trip_id=? AND revision>? AND revision<=? AND actor_hash<>? ORDER BY revision DESC LIMIT 10`)
+        .bind(id,revision,row.revision,keyHash).all()
+      : null;
+    return reply({ trip: JSON.parse(row.document), revision: row.revision, receiptRefs: JSON.parse(row.receipts), activity: activity?.results });
+  };
   const refs = parsed.receiptRefs ? JSON.stringify(parsed.receiptRefs.map(r => [r.expense,r.digest])) : undefined;
   const available = `NOT EXISTS (
     SELECT 1 FROM json_each(?) r WHERE NOT EXISTS (
@@ -95,12 +106,19 @@ export async function POST(request: Request) {
         if (new Set(parsed.receiptRefs.map(r => r.expense)).size !== parsed.receiptRefs.length ||
             parsed.receiptRefs.some(r => !expenses.has(r.expense))) return fail('Invalid receipt references.', 400);
       }
-      document = JSON.stringify(trip);
+      document = JSON.stringify({ ...trip, expenses: trip.expenses.map(expense => ({ ...expense, receiptDigest: undefined })) });
     } catch (error) {
       return fail((error as Error).message, 400);
     }
   }
   try {
+    if (action === 'pull' && revision !== undefined) {
+      const head = await db.prepare(`SELECT revision FROM trips WHERE id=? AND
+        (owner_hash=? OR EXISTS (SELECT 1 FROM members WHERE trip_id=? AND key_hash=?))`)
+        .bind(id,keyHash,id,keyHash).first<number>('revision');
+      if (head === null) return fail('Trip unavailable or access revoked.',404);
+      if (head === revision) return reply({ revision: head });
+    }
     let row = await find();
     const scope = scopeFor(row?.owner_hash ?? keyHash);
     const member = async () => Boolean(await db.prepare('SELECT 1 FROM members WHERE trip_id=? AND key_hash=?').bind(id, keyHash).first());
@@ -158,19 +176,24 @@ export async function POST(request: Request) {
     const owner = row.owner_hash === keyHash;
     if (action === 'join') {
       if (!token) return fail('An invite token is required.', 400);
-      if (owner || await member()) return tripReply(row);
+      if (owner || await member()) return await tripReply(row);
       const tokenHash = await hash(token);
       const now = Date.now();
       const [added] = await db.batch([
-        db.prepare('INSERT OR IGNORE INTO members SELECT trip_id, ? FROM invitations WHERE trip_id = ? AND token_hash = ? AND expires > ?').bind(keyHash, id, tokenHash, now),
+        db.prepare('INSERT OR IGNORE INTO members (trip_id,key_hash) SELECT trip_id, ? FROM invitations WHERE trip_id = ? AND token_hash = ? AND expires > ?').bind(keyHash, id, tokenHash, now),
+        db.prepare(`INSERT OR IGNORE INTO trip_member_labels
+          SELECT d.trip_id,?,d.label FROM invitation_details d JOIN invitations i
+          ON i.trip_id=d.trip_id AND i.token_hash=d.token_hash
+          WHERE d.trip_id=? AND d.token_hash=? AND i.expires>?
+          AND EXISTS (SELECT 1 FROM members WHERE trip_id=? AND key_hash=?)`).bind(keyHash,id,tokenHash,now,id,keyHash),
         db.prepare('DELETE FROM invitations WHERE trip_id = ? AND token_hash = ?').bind(id, tokenHash)
       ]);
       if (!added.meta.changes) return fail('This invitation has expired or has already been used.', 403);
       const latest = await find();
       if (!latest) return fail('Trip unavailable.', 404);
-      return tripReply(latest);
+      return await tripReply(latest);
     }
-    if (!owner && (!['pull', 'push'].includes(action) || !await member())) return fail('Trip unavailable or access revoked.', 404);
+    if (!owner && (!['pull', 'push', 'expense'].includes(action) || !await member())) return fail('Trip unavailable or access revoked.', 404);
     if (action === 'invite-list') {
       const pending = await db.prepare(
         'SELECT i.token_hash AS id,i.expires,COALESCE(d.label,\'Guest\') AS label FROM invitations i LEFT JOIN invitation_details d ON d.trip_id=i.trip_id AND d.token_hash=i.token_hash WHERE i.trip_id=? AND i.expires>? ORDER BY i.expires'
@@ -207,6 +230,57 @@ export async function POST(request: Request) {
       await db.prepare('DELETE FROM trips WHERE id = ? AND owner_hash = ?').bind(id, keyHash).run();
       return reply({});
     }
+    if (action === 'expense') {
+      const { expenseId, before, digest } = parsed;
+      if (!expenseId || before === undefined || (digest && !parsed.expense)) return fail('Invalid expense change.',400);
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (!row || !await canAccess()) return fail('Trip unavailable or access revoked.',404);
+        const current = JSON.parse(row.document) as Trip;
+        const old = current.expenses.find(expense => expense.id === expenseId);
+        const linked = (JSON.parse(row.receipts) as { expense: string; digest: string }[]).find(ref => ref.expense === expenseId)?.digest;
+        let next: Trip;
+        try {
+          if (parsed.expense && (typeof parsed.expense !== 'object' || !('id' in parsed.expense) || parsed.expense.id !== expenseId)) {
+            return fail('Expense ID mismatch.',400);
+          }
+          const expense = parsed.expense ? { ...(parsed.expense as Trip['expenses'][number]), receipt: undefined, receiptDigest: undefined } : undefined;
+          next = validateTrip(applyExpense(current, expenseId, expense));
+        } catch (error) {
+          return fail((error as Error).message,400);
+        }
+        const desired = next.expenses.find(expense => expense.id === expenseId);
+        const existingVersion = await expenseVersion(old,linked);
+        if (existingVersion === await expenseVersion(desired,digest)) return reply({ revision: row.revision });
+        if (existingVersion !== before) return fail('Another member changed this expense. Review the local and shared versions in Settings.',409);
+        const nextDocument = JSON.stringify(next);
+        if (new TextEncoder().encode(nextDocument).length > 1_800_000) return fail('This shared trip has reached its record storage limit.',413);
+        const nextRevision = row.revision + 1;
+        const writes = [
+          db.prepare(`UPDATE trips SET document=?,revision=revision+1 WHERE id=? AND revision=?
+            AND (owner_hash=? OR EXISTS (SELECT 1 FROM members WHERE trip_id=? AND key_hash=?))
+            AND (? IS NULL OR EXISTS (SELECT 1 FROM stored_objects WHERE scope=? AND digest=?))`)
+            .bind(nextDocument,id,row.revision,keyHash,id,keyHash,digest ?? null,scope,digest ?? null),
+          mark(),
+          db.prepare(`DELETE FROM trip_receipts WHERE trip_id=? AND expense_id=?
+            AND EXISTS (SELECT 1 FROM trip_receipt_mutations WHERE trip_id=? AND mutation=?)`).bind(id,expenseId,id,mutation)
+        ];
+        if (digest) writes.push(db.prepare(`INSERT INTO trip_receipts SELECT ?,?,?
+          WHERE EXISTS (SELECT 1 FROM trip_receipt_mutations WHERE trip_id=? AND mutation=?)`).bind(id,expenseId,digest,id,mutation));
+        if (!old && desired) {
+          const actor = row.owner_hash === keyHash ? 'The trip owner'
+            : await db.prepare('SELECT name FROM trip_member_labels WHERE trip_id=? AND key_hash=?').bind(id,keyHash).first<string>('name') ?? 'A trip member';
+          writes.push(db.prepare(`INSERT INTO trip_activity SELECT ?,?,?,?,?,?,?,?
+            WHERE EXISTS (SELECT 1 FROM trip_receipt_mutations WHERE trip_id=? AND mutation=?)`)
+            .bind(id,nextRevision,keyHash,actor,desired.title,desired.amount,desired.currency,desired.bill || digest ? 1 : 0,id,mutation));
+          writes.push(db.prepare(`DELETE FROM trip_activity WHERE trip_id=? AND revision<?
+            AND EXISTS (SELECT 1 FROM trip_receipt_mutations WHERE trip_id=? AND mutation=?)`).bind(id,nextRevision - 50,id,mutation));
+        }
+        const [updated] = await db.batch([...writes,clear()]);
+        if (updated.meta.changes) return reply({ revision: nextRevision });
+        row = await find();
+      }
+      return fail('The trip is busy or an attachment is still uploading. Retry sync.',503);
+    }
     if (action === 'push') {
       if (!revision) return fail('A revision is required.', 400);
       const update = db.prepare(`UPDATE trips SET document=?,revision=revision+1 WHERE id=? AND revision=?
@@ -235,7 +309,7 @@ export async function POST(request: Request) {
       }
     }
     if (action === 'pull' && revision === row.revision) return reply({ revision: row.revision });
-    return tripReply(row);
+    return await tripReply(row);
   } catch {
     return fail('Cloud storage is temporarily unavailable. Try again shortly.', 503);
   }
